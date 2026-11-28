@@ -1,6 +1,6 @@
 ---
 name: portal
-description: Verwenden beim Anlegen einer neuen Web-App im Portal und bei Anmeldung (Login), Rollen, Menü, manifest.json, Links und Seitenrahmen, und wenn die App fertig ist und ins Portal soll, zum Beispiel bei „Fertig. Bring sie ins Portal.“ oder beim Pull Request.
+description: Verwenden beim Anlegen einer neuen Web-App im Portal und bei Anmeldung (Login), Rollen, Menü, manifest.json, Links und Seitenrahmen, beim Speichern von Daten (Datenbank, Migration, SQLite), und wenn die App fertig ist und ins Portal soll, zum Beispiel bei „Fertig. Bring sie ins Portal.“ oder beim Pull Request.
 ---
 
 # Portal
@@ -18,6 +18,7 @@ Die App läuft im HKA Portal. Das Portal meldet die Person an, zeichnet den Seit
 | R-PORT-5 | `/healthz` bleibt unverändert; `platform_sdk/` wird nicht verändert. | muss |
 | R-PORT-6 | Die App setzt und liest keine Cookies. | muss |
 | R-PORT-7 | Rollen im Manifest sind die kleinste Gruppe, die die App braucht. | soll |
+| R-PORT-8 | Das Datenbank-Schema ändert sich nur über eine neue, nummerierte Migration; vorhandene Migrationen und Daten bleiben erhalten. | muss |
 
 ## So geht es im JavaScript-Starter
 
@@ -29,7 +30,11 @@ Die App läuft im HKA Portal. Das Portal meldet die Person an, zeichnet den Seit
 6. **Unverändert lassen:** `/healthz` und den Ordner `platform_sdk/`.
 7. **Keine Cookies:** Die App setzt und liest keine. Zustand liegt auf dem Server, nicht beim Browser.
 8. **Keine Login-Bibliotheken:** zum Beispiel `passport`, `jsonwebtoken`, `bcrypt`, `express-session`, `cookie-parser`.
-9. **Dateien des Starters behalten:** Schreiben Sie die erste Seite in die vorhandene Vorlage `src/views/page.njk` und die Routen in `src/routes.js`. Weitere Seiten legen Sie als neue Dateien daneben an. Benennen oder löschen Sie `src/app.js`, `src/routes.js`, `src/server.js`, `src/views/page.njk`, `src/static/app.css` und `tests/app.test.js` nicht. Der Selbsttest und die Pipeline erwarten diese Dateien.
+9. **Dateien des Starters behalten:** Schreiben Sie die erste Seite in die vorhandene Vorlage `src/views/page.njk` und die Routen in `src/routes.js`. Weitere Seiten legen Sie als neue Dateien daneben an. Benennen oder löschen Sie `src/app.js`, `src/routes.js`, `src/server.js`, `src/db.js`, `src/views/page.njk`, `src/static/app.css`, `tests/app.test.js` und `tests/db.test.js` nicht. Der Selbsttest und die Pipeline erwarten diese Dateien. In `src/db.js` ergänzen Sie nur `MIGRATIONS`.
+10. **Daten speichern:** Daten liegen in SQLite unter `DATA_DIR`. Öffnen Sie die Datenbank nur mit `db.connect(...)` aus `src/db.js`. Die Datei stellt WAL, `busy_timeout` und Fremdschlüssel selbst ein. Ändern Sie das Schema nur mit einem neuen Eintrag am Ende von `MIGRATIONS`. Vorhandene Einträge ändern oder löschen Sie nie. Nehmen Sie bevorzugt `ADD COLUMN` und neue Tabellen. Eine Tabelle neu aufbauen ist nur im Ausnahmefall erlaubt. Zu jeder Migration gehört ein Test mit einer alten Datenbank, wie in `tests/db.test.js`.
+11. **Kurze Transaktionen:** Ein Aufruf `db.connect((conn) => { … })` ist eine Transaktion. Halten Sie ihn kurz und schachteln Sie keine Aufrufe ineinander. Rufen Sie darin keine Schnittstelle auf. Doppelte Einträge verhindert eine `UNIQUE`-Regel in der Datenbank, keine Abfrage vorher.
+12. **Kein await in der Transaktion:** `node:sqlite` arbeitet synchron. Die Funktion für `db.connect` ist deshalb nie `async` und enthält kein `await`. Die Route selbst darf `async` sein. Jeder Aufruf hält den Server kurz an, also nur wenige Zeilen je Aufruf.
+13. **Wenig personenbezogene Daten:** Speichern Sie nur, was die App wirklich braucht. Für die Person reicht meist `req.portal.user.sub`. Den Namen holen Sie beim Anzeigen aus `req.portal.user`.
 
 ```js
 const portal = Portal.fromEnv();
@@ -39,6 +44,46 @@ portal.install(app); // Anmeldung und /healthz: vor allen Routen, nicht entferne
 router.get("/", portal.requires("student"), async (req, res) => {
   const user = req.portal.user; // einzige Quelle für Name und Rollen
   // …
+});
+```
+
+```js
+// src/db.js (Ausschnitt): nur hinten anhängen, nie ändern
+const MIGRATIONS = [
+  "CREATE TABLE buchung (id INTEGER PRIMARY KEY, person TEXT NOT NULL, raum TEXT NOT NULL, datum TEXT NOT NULL)",
+  "ALTER TABLE buchung ADD COLUMN zeitfenster TEXT NOT NULL DEFAULT ''",
+  "CREATE UNIQUE INDEX buchung_einmalig ON buchung (raum, datum, zeitfenster)",
+];
+```
+
+```js
+// src/routes.js (Ausschnitt): kurze Transaktion, synchron, ohne await
+const express = require("express");
+const db = require("./db");
+
+const UNIQUE_VERLETZT = 2067; // SQLITE_CONSTRAINT_UNIQUE
+
+/** false, wenn das Zeitfenster schon vergeben ist (UNIQUE-Regel). */
+function buchen(person, raum, datum, zeitfenster) {
+  try {
+    db.connect((conn) => {
+      conn
+        .prepare("INSERT INTO buchung (person, raum, datum, zeitfenster) VALUES (?, ?, ?, ?)")
+        .run(person, raum, datum, zeitfenster);
+    });
+  } catch (error) {
+    if (error.errcode === UNIQUE_VERLETZT) return false;
+    throw error;
+  }
+  return true;
+}
+
+router.post("/buchen", express.urlencoded({ extended: false }), async (req, res) => {
+  const { raum, datum, zeitfenster } = req.body;
+  if (!buchen(req.portal.user.sub, raum, datum, zeitfenster)) {
+    // Seite mit der Meldung „Das Zeitfenster ist schon gebucht.“ zeigen
+  }
+  res.redirect(303, portal.url("/"));
 });
 ```
 
@@ -87,6 +132,12 @@ Quelle ist `schemas/manifest.schema.json` im Portal. Weicht dieser Text davon ab
 | eine Datei in `platform_sdk/` bearbeitet | `platform_sdk/` unverändert lassen |
 | Antwort enthält `Set-Cookie: theme=dark` | Einstellungen auf dem Server speichern oder weglassen |
 | App für Noten mit den Rollen „Studierende“ und „Mitarbeitende“ | `"roles": ["student"]` |
+| vorhandene Migration umgeschrieben oder Schema von Hand geändert | neuer Eintrag am Ende von `MIGRATIONS`, dazu ein Test mit alter Datenbank |
+| `DROP TABLE` und neu anlegen, um eine Spalte zu ergänzen | `ALTER TABLE buchung ADD COLUMN zeitfenster TEXT NOT NULL DEFAULT ''` |
+| erst mit `SELECT` prüfen, ob der Raum frei ist, dann `INSERT` | `UNIQUE (raum, datum, zeitfenster)` und Fehler `errcode` 2067 abfangen |
+| `db.connect(...)` in einem zweiten `db.connect(...)` oder um einen Aufruf einer Schnittstelle | ein kurzer Aufruf je Aktion; Schnittstellen vorher aufrufen |
+| `db.connect(async (conn) => { await … })` | Funktion ohne `async` und ohne `await`, nur die Datenbank-Befehle |
+| Name und E-Mail der Person in jeder Zeile gespeichert | nur `req.portal.user.sub` speichern, den Namen beim Anzeigen aus `req.portal.user` |
 
 ## Prüfungen, die das absichern
 
@@ -101,6 +152,7 @@ A = automatisch, H = halbautomatisch (eine Person bestätigt), M = manuell (eine
 | R-PORT-5 | A (`ci`: Prüfsumme, Routenliste) |
 | R-PORT-6 | A (`konf`) |
 | R-PORT-7 | M (`prf`) |
+| R-PORT-8 | A (`test`: Beispieltest migriert eine alte Datenbank; `ci`: Selbsttest Starter) |
 
 ## Vor dem Abschluss
 
@@ -110,5 +162,7 @@ A = automatisch, H = halbautomatisch (eine Person bestätigt), M = manuell (eine
 - [ ] `manifest.json` ist vollständig, die Rollen sind so klein wie möglich
 - [ ] `/healthz` und `platform_sdk/` sind unverändert
 - [ ] Keine Cookies
-- [ ] Die Dateien des Starters sind noch da, nichts ist umbenannt (`src/views/page.njk`, `src/routes.js`, `tests/app.test.js`)
+- [ ] Die Dateien des Starters sind noch da, nichts ist umbenannt (`src/views/page.njk`, `src/routes.js`, `src/db.js`, `tests/app.test.js`, `tests/db.test.js`)
+- [ ] Schema-Änderungen nur als neuer Eintrag am Ende von `MIGRATIONS`, mit Test gegen eine alte Datenbank
+- [ ] `db.connect(...)` kurz, ohne `async` und ohne `await` in der Funktion
 - [ ] `make lint` und `make test` laufen ohne Fehler

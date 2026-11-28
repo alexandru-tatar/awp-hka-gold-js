@@ -41,8 +41,8 @@ const nodeMajor = () => readText(".nvmrc").trim();
 const MANAGED = [
   "Makefile", "Dockerfile", ".dockerignore", ".gitignore", ".gitattributes", ".nvmrc", "package.json", "package-lock.json",
   "eslint.config.js", "manifest.json", "README.md", ".agents/skills/README.md", "platform_sdk/VERSION", "platform_sdk/SHA256",
-  "platform_sdk/index.js", "src/app.js", "src/routes.js", "src/server.js", "src/static/app.css", "src/views/page.njk",
-  "tests/helpers.js", "tests/app.test.js",
+  "platform_sdk/index.js", "src/app.js", "src/routes.js", "src/server.js", "src/db.js", "src/static/app.css",
+  "src/views/page.njk", "tests/helpers.js", "tests/app.test.js", "tests/db.test.js",
 ];
 
 pruefung("Aufbau", "Pflichtdateien vorhanden", [], (file) => {
@@ -75,7 +75,8 @@ pruefung("Manifest", "Schnittstellen-Rechte passen genau zum Code", ["R-SCHN-5"]
 
 pruefung("Abhängigkeiten und Lint", "Node 24 in .nvmrc, package.json und Dockerfile", [], () => {
   assert.equal(nodeMajor(), "24");
-  assert.equal(readJson("package.json").engines.node, ">=24 <25");
+  // ab 24.15 ist node:sqlite nicht mehr experimentell (src/db.js)
+  assert.equal(readJson("package.json").engines.node, ">=24.15 <25");
   assert.ok(DOCKERFILE.includes(`ARG NODE_MAIN_VERSION=${nodeMajor()}`), "Dockerfile nennt eine andere Node-Version");
 });
 
@@ -146,14 +147,14 @@ pruefung("Container", "Kein Entwicklungsmodus im Betrieb (PF-107)", [], () => {
   }
 });
 
-pruefung("Container", ".dockerignore schließt .env, .git, Tests aus", ["R-SEC-1"], () => {
+pruefung("Container", ".dockerignore schließt .env, .git, Tests, lokale Daten aus", ["R-SEC-1"], () => {
   const ignored = new Set(readText(".dockerignore").split(/\s+/));
-  for (const wanted of [".env", ".git", "node_modules", "tests", ".agents"]) assert.ok(ignored.has(wanted), wanted);
+  for (const wanted of [".env", ".git", "node_modules", "tests", ".agents", "data"]) assert.ok(ignored.has(wanted), wanted);
 });
 
-pruefung("Container", ".gitignore schließt .env aus", ["R-SEC-1"], () => {
+pruefung("Container", ".gitignore schließt .env und lokale Daten aus", ["R-SEC-1"], () => {
   const ignored = new Set(readText(".gitignore").split(/\s+/));
-  assert.ok(ignored.has(".env") && ignored.has("node_modules/"));
+  assert.ok(ignored.has(".env") && ignored.has("node_modules/") && ignored.has("data/"));
 });
 
 // ── Gerüst der App ───────────────────────────────────────────────────────────
@@ -179,6 +180,15 @@ pruefung("Gerüst der App", "Keine Cookies im Code", ["R-PORT-6"], (file) => {
 pruefung("Gerüst der App", "Kein HTML in JavaScript-Code", ["R-DES-4"], (file) => {
   assert.ok(!/["'`]\s*<[a-zA-Z]/.test(fs.readFileSync(file, "utf-8")), `${rel(file)}: HTML nur in Vorlagen`);
 }, { cases: JS_FILES });
+
+pruefung("Gerüst der App", "Datenbank: MIGRATIONS als Liste, user_version, WAL, Wartezeit, Fremdschlüssel", ["R-PORT-8"], () => {
+  const text = readText("src/db.js");
+  assert.ok(/^const MIGRATIONS = \[/m.test(text), "R-PORT-8: MIGRATIONS ist keine Liste in src/db.js");
+  assert.ok(/^module\.exports = \{[^}]*\bMIGRATIONS\b[^}]*\bmigrate\b[^}]*\bconnect\b/m.test(text), "R-PORT-8: Exporte fehlen");
+  for (const pragma of ["user_version", "journal_mode = WAL", "busy_timeout = 5000", "foreign_keys = ON"]) {
+    assert.ok(text.includes(`PRAGMA ${pragma}`), `R-PORT-8: PRAGMA ${pragma} fehlt in src/db.js`);
+  }
+});
 
 pruefung("Gerüst der App", "Geheimnisse nur aus APP_SECRET_…, ohne Ersatzwert", ["R-SEC-1", "R-SEC-2"], (file) => {
   // R-SEC-2: process.env.APP_SECRET_… ohne Ersatzwert.
