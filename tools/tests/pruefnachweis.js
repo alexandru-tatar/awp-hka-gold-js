@@ -85,6 +85,7 @@ function gitInfo() {
     commit,
     commits: log === null ? null : log.split("\n").filter(Boolean),
     basis,
+    sauber,
   };
 }
 
@@ -188,6 +189,25 @@ function checkliste(ctx) {
  * Erzeugt Markdown (Datei) und Textzeilen (Konsole).
  * ctx: { titel, befehle, berichte: [Zusammenfassung aus report.js], nebenlaeufe: {lint?, test?}, zeit, datei }
  */
+// Absätze unter „Prüfnachweis (Vorlage B)“: wohin der Nachweis gehört und welcher Lauf zählt.
+// Ohne Jira-Ticket gehört der Nachweis in den Pull Request. Ein lokaler Lauf ist nur ein Selbsttest:
+// maßgeblich ist der Nachweis der Pipeline zum Pull Request (Commit und Link stimmen dort immer).
+function hinweise(ctx) {
+  const zeilen = [
+    "Den Prüfnachweis legt der Reviewer als Kommentar im Jira-Ticket an, ohne Jira-Ticket als Kommentar im " +
+      "Pull Request: Block kopieren, je Akzeptanzkriterium eine Zeile schreiben und die übrigen Zeilen ausfüllen.",
+  ];
+  if (!ctx.ci.ci) {
+    zeilen.push("Lokaler Lauf: nur Selbsttest, nicht kopieren. Maßgeblich ist der Nachweis der Pipeline zum Pull Request " +
+      "(Checks → Prüfung → Summary).");
+    if (ctx.git.sauber === false) {
+      zeilen.push("Achtung: Es gibt noch nicht committete Änderungen. Der Commit oben ist nicht der Stand, " +
+        "der in den Pull Request kommt.");
+    }
+  }
+  return zeilen;
+}
+
 function render(ctx) {
   ctx.git ??= gitInfo();
   ctx.ci ??= ciInfo();
@@ -209,8 +229,7 @@ function render(ctx) {
   md.push("");
 
   md.push("## 1. Prüfnachweis (Vorlage B)", "");
-  md.push("Den Prüfnachweis legt der Reviewer als Kommentar im Jira-Ticket an: Block kopieren, " +
-    "je Akzeptanzkriterium eine Zeile schreiben und die übrigen Zeilen ausfüllen.", "");
+  for (const zeile of hinweise(ctx)) md.push(zeile, "");
   md.push("```text", ...block, "```", "");
 
   md.push("## 2. Checkliste Code-Review", "");
@@ -243,7 +262,8 @@ function render(ctx) {
     md.push(`## ${nummer}. ${b.titel}`, "", "```text", ...b.bericht, "```", "");
   }
 
-  const konsole = ["", " Prüfnachweis (Vorlage B) – in den Jira-Kommentar kopieren", " " + "─".repeat(60), ...block.map((z) => ` ${z}`), ""];
+  const konsole = ["", " Prüfnachweis (Vorlage B) – für den Kommentar im Ticket oder Pull Request", " " + "─".repeat(60), ...block.map((z) => ` ${z}`)];
+  konsole.push(...hinweise(ctx).slice(1).map((z) => ` ${z}`), "");
   konsole.push(" Checkliste Code-Review ([x] automatisch belegt)");
   for (const { abschnitt, punkte } of liste) {
     konsole.push(`   ${abschnitt}`);

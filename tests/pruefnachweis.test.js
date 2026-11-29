@@ -17,14 +17,14 @@ const erwartet = (pullRequestZeile) => [
   "Befunde: <[Muss] oder [Sollte] mit Datei oder Stelle, sonst „keine“>",
 ];
 
-const kontext = ({ pullRequest = null, commit = "abc1234" } = {}) => ({
+const kontext = ({ pullRequest = null, commit = "abc1234", sauber = true } = {}) => ({
   titel: "Gesamt",
   befehle: ["make check"],
   berichte: [],
   nebenlaeufe: {},
   zeit: new Date(2026, 10, 24, 15, 0),
   datei: "build/pruefberichte/pruefnachweis-2026-11-24_15-00-00.md",
-  git: { stand: `${commit} (sauber)`, commit, commits: null, basis: null },
+  git: { stand: `${commit} (sauber)`, commit, commits: null, basis: null, sauber },
   ci: { ci: pullRequest !== null, lauf: null, pullRequest },
 });
 
@@ -46,4 +46,27 @@ test("Nachweis ohne [OFFEN]-Platzhalter und mit dem Block", () => {
   expect(konsole.join("\n")).not.toContain("[OFFEN]");
   expect(markdown).toContain(["```text", ...erwartet("Pull Request: (Commit abc1234)"), "```"].join("\n"));
   expect(markdown).toContain("legt der Reviewer als Kommentar im Jira-Ticket an");
+});
+
+test("ohne Jira-Ticket gehört der Nachweis in den Pull Request", () => {
+  expect(render(kontext()).markdown).toContain("ohne Jira-Ticket als Kommentar im Pull Request");
+});
+
+test("lokaler Lauf verweist auf den Nachweis der Pipeline", () => {
+  const { markdown, konsole } = render(kontext());
+  expect(markdown).toContain("Lokaler Lauf: nur Selbsttest, nicht kopieren");
+  expect(konsole.join("\n")).toContain("Lokaler Lauf: nur Selbsttest, nicht kopieren");
+  expect(markdown).not.toContain("Achtung");
+});
+
+test("lokaler Lauf mit nicht committeten Änderungen warnt", () => {
+  const { markdown, konsole } = render(kontext({ sauber: false }));
+  expect(markdown).toContain("noch nicht committete Änderungen");
+  expect(konsole.join("\n")).toContain("noch nicht committete Änderungen");
+});
+
+test("Pipeline ohne Hinweis auf lokalen Lauf", () => {
+  const { markdown } = render(kontext({ pullRequest: PR, sauber: false }));
+  expect(markdown).not.toContain("Lokaler Lauf");
+  expect(markdown).not.toContain("Achtung");
 });
