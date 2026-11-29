@@ -8,7 +8,7 @@
  * Regeln, Commit-Nachrichten). Alles andere bleibt [OFFEN] oder [ ] und prüft der Reviewer.
  *
  * Aufruf:
- *   make check-skills / make check-starter  →  report.js schreibt den Bericht eines Selbsttests
+ *   make check-skills / check-starter / check-seiten  →  report.js schreibt den Bericht eines Laufs
  *   make check                              →  node tools/tests/pruefnachweis.js (gemeinsamer Nachweis)
  *
  * In der Pipeline (GitHub Actions) stehen Link zum Lauf und zum Pull Request automatisch im Nachweis.
@@ -28,6 +28,7 @@ const TICKET_RE = /^HKA-\d+\b/;
 const LAEUFE = [
   ["skills", "make check-skills", "Selbsttest Skills"],
   ["starter", "make check-starter", "Selbsttest Starter"],
+  ["seiten", "make check-seiten", "Seitenprüfung"],
 ];
 const NEBENLAEUFE = [
   ["lint", "make lint"],

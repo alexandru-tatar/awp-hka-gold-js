@@ -10,7 +10,8 @@
  * daneben nutzt `make check` für den gemeinsamen Prüfnachweis.
  *
  * Jeder Test trägt einen Namen der Form "Bereich | Titel | Regel, Regel | Fall" (siehe `pruefung` in common.js).
- * Aufruf: make check-skills, make check-starter (JUnit-XML für die Pipeline erzeugt der eingebaute Reporter).
+ * Aufruf: make check-skills, make check-starter, make check-seiten (Seitenprüfung im Browser, HKA-81).
+ * JUnit-XML für die Pipeline erzeugt der eingebaute Reporter.
  */
 
 const fs = require("node:fs");
@@ -21,6 +22,12 @@ const nachweis = require("./pruefnachweis");
 const WIDTH = 100;
 const MARK = { passed: "✔", failed: "✘", skipped: "○" };
 const COLOR = { passed: "\x1b[32m", failed: "\x1b[31m", skipped: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
+// Art des Laufs: Titel im Nachweis, „Abdeckung … durch …“, „… geprüft“
+const LAUF = {
+  skills: ["Skills", "die Skills", "In den Skills"],
+  starter: ["Starter", "den Starter", "Im Starter"],
+  seiten: ["Seiten", "die Seitenprüfung", "In der Seitenprüfung"],
+};
 
 function loadRules() {
   const rules = [];
@@ -48,8 +55,9 @@ function firstLine(error) {
 class Bericht {
   constructor() {
     this.checks = new Map();
-    // Der Aufruf nennt die Testdatei: tools/tests/skills/skills.test.js oder tools/tests/starter/starter.test.js
-    this.mode = process.argv.some((a) => a.includes("skills.test.js")) ? "skills" : "starter";
+    // Der Aufruf nennt die Testdateien: tools/tests/skills/…, tools/tests/starter/… oder tools/tests/seiten/…
+    const art = ["skills", "seiten"].find((a) => process.argv.some((arg) => arg.includes(`tools/tests/${a}/`)));
+    this.mode = art ?? "starter";
     this.started = Date.now();
     this.git = nachweis.gitInfo();
   }
@@ -75,7 +83,7 @@ class Bericht {
   }
 
   get titel() {
-    return this.mode === "skills" ? "Prüfbericht Skills" : "Prüfbericht Starter";
+    return `Prüfbericht ${LAUF[this.mode][0]}`;
   }
 
   render() {
@@ -141,9 +149,10 @@ class Bericht {
       out.push([` Einzelregeln in den Skills (${rules.length}, davon ${must} „muss“)`, "bold"]);
       out.push(["   Stand: ✔ Regel, Prüfung und Beispiele des Skills sind stimmig", ""]);
     } else {
-      out.push([` Abdeckung der Einzelregeln durch den Starter (${rules.length}, davon ${must} „muss“)`, "bold"]);
+      const [, durch, im] = LAUF[this.mode];
+      out.push([` Abdeckung der Einzelregeln durch ${durch} (${rules.length}, davon ${must} „muss“)`, "bold"]);
       const covered = rules.filter((r) => this.ruleOutcome(r) !== null).length;
-      out.push([`   Im Starter geprüft: ${covered} von ${rules.length}. Die übrigen prüfen Pipeline oder Prüfskript.`, ""]);
+      out.push([`   ${im} geprüft: ${covered} von ${rules.length}. Die übrigen prüfen Pipeline oder Prüfskript.`, ""]);
       out.push(["   Stand: ✔ bestanden · ✘ Fehler · ○ übersprungen · – hier nicht prüfbar", ""]);
     }
     let current = null;
@@ -202,7 +211,7 @@ class Bericht {
     const bericht = this.summary(lines);
     const datei = nachweis.dateiFuer(slug, zeit);
     const { markdown } = nachweis.render({
-      titel: this.mode === "skills" ? "Skills" : "Starter",
+      titel: LAUF[this.mode][0],
       befehle: [`make check-${this.mode}`],
       berichte: [bericht],
       nebenlaeufe: {},
