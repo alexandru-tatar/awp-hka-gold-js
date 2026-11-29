@@ -27,6 +27,7 @@ const OHNE_BROWSER = "Chromium für Playwright fehlt. Einmal ausführen: make br
 const OHNE_SEITEN = "keine Seiten: tests/seiten.json fehlt oder ist fehlerhaft (siehe Seitenliste)";
 const SPRACHEN = { de: "de-DE", en: "en-GB" };
 const PRUEFUNGEN = JSON.parse(fs.readFileSync(path.join(SKRIPTE, "pruefungen.json"), "utf-8"));
+const AKTIV = PRUEFUNGEN.filter((p) => p.aktiv); // erste Version: nur diese Prüfungen (HKA-81)
 const NEGATIVFALL = fs.readFileSync(path.join(SKRIPTE, "negativfall.html"), "utf-8");
 // Adressen, die keine Seiten der App sind
 const KEINE_SEITE = ["/healthz", "/__dev", "/_sdk/"];
@@ -51,11 +52,11 @@ async function schliessen() {
   laufend = null;
 }
 
-/** axe-core und hka-regeln.js in die geladene Seite bringen und prüfen. */
-async function befunde(page) {
+/** axe-core und hka-regeln.js in die geladene Seite bringen und prüfen (alle: auch nicht aktive Prüfungen). */
+async function befunde(page, alle = false) {
   await page.addScriptTag({ path: path.join(SKRIPTE, "axe.min.js") });
   await page.addScriptTag({ path: path.join(SKRIPTE, "hka-regeln.js") });
-  return page.evaluate("hkaSeitenpruefung()");
+  return page.evaluate((a) => globalThis.hkaSeitenpruefung({ alle: a }), alle);
 }
 
 /** Ein Befund in einer Zeile: Regel, Element, Text, Meldung. */
@@ -347,6 +348,6 @@ function schreibeBefunde(ergebnisse) {
 }
 
 module.exports = {
-  ROOT, SKRIPTE, BEISPIELE, AXE_SHA256, OHNE_SEITEN, PRUEFUNGEN, NEGATIVFALL, browser, schliessen, befunde, zeile,
+  ROOT, SKRIPTE, BEISPIELE, AXE_SHA256, OHNE_SEITEN, PRUEFUNGEN, AKTIV, NEGATIVFALL, browser, schliessen, befunde, zeile,
   routen, passt, seitenliste, abgleich, faelle, app, pruefe, pruefeZustaende, schreibeBefunde,
 };

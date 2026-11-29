@@ -5,6 +5,8 @@
  *
  * Jede Seite in beispiele/ nennt in <meta name="hka-erwartet"> die erwarteten Befunde als „Regel:Stufe“.
  * Rot muss die Prüfung bei einem Verstoß gegen eine muss-Regel werden, eine Warnung gibt es bei einer soll-Regel.
+ * Die Beispielseiten prüfen alle Prüfungen, auch die noch nicht aktiven: Wer eine Prüfung einschaltet, weiß,
+ * dass sie funktioniert. Welche aktiv sind, steht in tools/seiten/hka-regeln.js (BASIS) und pruefungen.json.
  */
 
 const assert = require("node:assert/strict");
@@ -13,7 +15,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { after } = require("node:test");
 const { PY_ROOT, pruefung } = require("../common");
-const { AXE_SHA256, BEISPIELE, ROOT, SKRIPTE, abgleich, befunde, browser, passt, pruefeZustaende, schliessen, zeile } = require("./pruefer");
+const { AXE_SHA256, BEISPIELE, PRUEFUNGEN, ROOT, SKRIPTE, abgleich, befunde, browser, passt, pruefeZustaende, schliessen, zeile } = require("./pruefer");
 
 after(schliessen);
 
@@ -24,7 +26,7 @@ async function pruefeSeite(datei) {
   try {
     await page.setContent(fs.readFileSync(datei, "utf-8"));
     const erwartet = ((await page.getAttribute('meta[name="hka-erwartet"]', "content")) ?? "").split(",").filter(Boolean);
-    return { erwartet, gefunden: await befunde(page) };
+    return { erwartet, gefunden: await befunde(page, true) }; // auch die noch nicht aktiven Prüfungen
   } finally {
     await page.close();
   }
@@ -48,6 +50,21 @@ pruefung("Prüfregeln", "Ein Befund nennt Element und Meldung", [], async () => 
   assert.equal(gefunden.length, 1);
   assert.equal(gefunden[0].element, "main > form > div.actions > button.btn.btn--primary");
   assert.ok(gefunden[0].text === "OK" && gefunden[0].quelle === "hka");
+});
+
+pruefung("Prüfregeln", "Aktive Prüfungen: BASIS in hka-regeln.js passt zu pruefungen.json", [], async () => {
+  const page = await (await browser()).newPage();
+  let basis, axeRegel;
+  try {
+    await page.addScriptTag({ path: path.join(SKRIPTE, "hka-regeln.js") });
+    [basis, axeRegel] = await page.evaluate(() => [globalThis.hkaSeitenpruefung.basis, globalThis.hkaSeitenpruefung.axeRegel]);
+  } finally {
+    await page.close();
+  }
+  const regelnBasis = [...new Set(basis.map((p) => (p.startsWith("axe:") ? axeRegel[p.slice(4)] ?? null : p.slice(4))))].sort();
+  const regelnAktiv = [...new Set(PRUEFUNGEN.filter((e) => e.aktiv).flatMap((e) => e.regeln))].sort();
+  assert.ok(!regelnBasis.includes(null), `axe-Regel in BASIS ohne Regel der HKA: ${basis.join(", ")}`);
+  assert.deepEqual(regelnBasis, regelnAktiv, `BASIS ${regelnBasis.join(", ")}, pruefungen.json ${regelnAktiv.join(", ")}`);
 });
 
 // Eigener Zustand wie in tests/seiten.json: erst ausfüllen, dann klicken, dann warten

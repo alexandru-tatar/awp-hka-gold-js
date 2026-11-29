@@ -80,12 +80,12 @@ test("Seiten | Negativfall: fehlendes Label, „OK“ und Kontrast werden rot | 
   if (startFehler) throw startFehler;
   assert.ok(!negativ.fehler, negativ.fehler);
   const erwartet = /data-hka-erwartet="([^"]*)"/.exec(pruefer.NEGATIVFALL)[1].split(",").sort();
-  const rot = [...new Set(pruefer.PRUEFUNGEN.flatMap((e) => roteBefunde(negativ, e.regeln).map(([, b]) => `${b.regel}:rot`)))].sort();
+  const rot = [...new Set(pruefer.AKTIV.flatMap((e) => roteBefunde(negativ, e.regeln).map(([, b]) => `${b.regel}:rot`)))].sort();
   assert.deepEqual(rot, erwartet, `rot: ${rot.join(", ") || "nichts"}, erwartet ${erwartet.join(", ")}`);
 });
 
-// Eine Prüfung je Eintrag in tools/seiten/pruefungen.json (in beiden Golden Mastern gleich)
-for (const { bereich, titel, regeln } of pruefer.PRUEFUNGEN) {
+// Eine Prüfung je aktivem Eintrag in tools/seiten/pruefungen.json (in beiden Golden Mastern gleich)
+for (const { bereich, titel, regeln } of pruefer.AKTIV) {
   pruefung(bereich, titel, regeln, (fall, t) => {
     const ergebnis = lauf[fall.id];
     if (ergebnis.fehler) return t.skip("Seite nicht geladen");
