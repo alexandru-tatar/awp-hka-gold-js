@@ -15,7 +15,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { after } = require("node:test");
 const { PY_ROOT, pruefung } = require("../common");
-const { AXE_SHA256, BEISPIELE, PRUEFUNGEN, ROOT, SKRIPTE, abgleich, befunde, browser, passt, pruefeZustaende, schliessen, zeile } = require("./pruefer");
+const { AXE_SHA256, BEISPIELE, PRUEFUNGEN, ROOT, SKRIPTE, abgleich, ausnahmeFehler, befunde, browser, passt, pruefeZustaende, schliessen, zeile } = require("./pruefer");
 
 after(schliessen);
 
@@ -26,7 +26,7 @@ async function pruefeSeite(datei) {
   try {
     await page.setContent(fs.readFileSync(datei, "utf-8"));
     const erwartet = ((await page.getAttribute('meta[name="hka-erwartet"]', "content")) ?? "").split(",").filter(Boolean);
-    return { erwartet, gefunden: await befunde(page, true) }; // auch die noch nicht aktiven Prüfungen
+    return { erwartet, gefunden: await befunde(page, { alle: true }) }; // auch die noch nicht aktiven Prüfungen
   } finally {
     await page.close();
   }
@@ -112,6 +112,41 @@ pruefung("Prüfregeln", "Seitenliste: fehlende Seite und Eintrag ohne Route werd
   ]);
   assert.ok(probleme[1].includes("mit einer Beispieladresse"));
 });
+
+pruefung("Prüfregeln", "Ausnahme deckt den Befund an ihrem Element, nicht andere", [], async () => {
+  const page = await (await browser()).newPage();
+  const ergebnis = {};
+  try {
+    await page.setContent(fs.readFileSync(path.join(BEISPIELE, "knopf-ok.html"), "utf-8"));
+    ergebnis.passend = await befunde(page, { ausnahmen: [{ nr: 1, regel: "R-UI-3", element: ".actions" }] });
+    ergebnis.andereRegel = await befunde(page, { ausnahmen: [{ nr: 2, regel: "R-A11Y-1", element: ".actions" }] });
+    ergebnis.falscherSelektor = await befunde(page, { ausnahmen: [{ nr: 3, regel: "R-UI-3", element: "[[kaputt" }] });
+  } finally {
+    await page.close();
+  }
+  assert.deepEqual(ergebnis.passend.map((b) => b.ausnahme), [1]);
+  assert.deepEqual(ergebnis.andereRegel.map((b) => b.ausnahme), [null]);
+  assert.deepEqual(ergebnis.falscherSelektor.map((b) => b.ausnahme), [null]);
+});
+
+const AUSNAHME = { regel: "R-A11Y-1", seite: "/", element: ".hinweis", begruendung: "Farbe vom Amt vorgegeben" };
+const AUSNAHME_FAELLE = {
+  "gültig": [{}, ""],
+  "ohne Begründung": [{ begruendung: "" }, "Begründung fehlt"],
+  "Begründung zu kurz": [{ begruendung: "weil" }, "Begründung fehlt oder ist zu kurz"],
+  "Regel nicht aktiv": [{ regel: "R-UI-4" }, "Regel wird nicht geprüft"],
+  "Seite fehlt": [{ seite: "/fehlt" }, "Seite steht nicht unter"],
+  "ganze Seite": [{ element: "body" }, "ist die ganze Seite"],
+  "ohne Element": [{ element: "" }, "element fehlt"],
+  "globaler Schalter": [{ global: true }, "unbekannte Felder global"],
+};
+
+pruefung("Prüfregeln", "Ausnahme nur mit Begründung, Regel, Seite und einzelnem Element", [], (fall) => {
+  const [aenderung, erwartet] = AUSNAHME_FAELLE[fall];
+  const probleme = ausnahmeFehler(1, { ...AUSNAHME, ...aenderung }, ["/"]);
+  if (erwartet) assert.ok(probleme.some((p) => p.includes(erwartet)), probleme.join("; "));
+  else assert.deepEqual(probleme, []);
+}, { cases: Object.keys(AUSNAHME_FAELLE) });
 
 // ── Gleichlauf mit dem Python-Golden-Master ──────────────────────────────────
 

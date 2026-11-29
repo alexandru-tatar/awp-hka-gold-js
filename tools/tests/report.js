@@ -24,6 +24,8 @@ const MARK = { passed: "✔", failed: "✘", skipped: "○", warned: "!" };
 const COLOR = { passed: "\x1b[32m", failed: "\x1b[31m", skipped: "\x1b[33m", warned: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
 // Ein bestandener Test meldet eine Warnung mit t.diagnostic(`${WARNUNG}…`) (soll-Regeln der Seitenprüfung)
 const WARNUNG = "Warnung: ";
+// Eine Ausnahme aus tests/seiten.json meldet ein Test mit t.diagnostic(`${AUSNAHME}…`): eigener Abschnitt im Bericht
+const AUSNAHME = "Ausnahme: ";
 // Art des Laufs: Titel im Nachweis, „Abdeckung … durch …“, „… geprüft“
 const LAUF = {
   skills: ["Skills", "die Skills", "In den Skills"],
@@ -63,6 +65,7 @@ class Bericht {
     this.started = Date.now();
     this.git = nachweis.gitInfo();
     this.letzter = new Map(); // Testdatei → zuletzt bestandener Test (für dessen Warnungen)
+    this.ausnahmen = [];
   }
 
   add(data, outcome) {
@@ -138,6 +141,13 @@ class Bericht {
       }
     }
 
+    if (this.mode === "seiten") {
+      add("");
+      add(" Ausnahmen aus tests/seiten.json (Begründung Pflicht, im Review prüfen)", "bold");
+      for (const text of this.ausnahmen.length ? this.ausnahmen : ["keine"]) {
+        text.split("\n").forEach((teil, nr) => add(`   ${nr ? "   " : ""}${short(teil, WIDTH - 6)}`));
+      }
+    }
     add("");
     add(single);
     out.push(...this.renderRules());
@@ -169,6 +179,11 @@ class Bericht {
       out.push([` Abdeckung der Einzelregeln durch ${durch} (${rules.length}, davon ${must} „muss“)`, "bold"]);
       const covered = rules.filter((r) => this.ruleOutcome(r) !== null).length;
       out.push([`   ${im} geprüft: ${covered} von ${rules.length}. Die übrigen prüfen Pipeline oder Prüfskript.`, ""]);
+      if (this.mode === "seiten") {
+        const pruefungen = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "seiten", "pruefungen.json"), "utf-8"));
+        const aus = pruefungen.filter((p) => !p.aktiv).map((p) => p.regeln.join(", ") || "weitere axe-Regeln");
+        out.push([`   Noch nicht aktiv (erste Version, pruefungen.json): ${aus.join(", ")}`, ""]);
+      }
       const warnung = this.mode === "seiten" ? " · ! Warnung" : "";
       out.push([`   Stand: ✔ bestanden · ✘ Fehler${warnung} · ○ übersprungen · – hier nicht prüfbar`, ""]);
     }
@@ -219,6 +234,7 @@ class Bericht {
       fehler,
       uebersprungen: all.filter((c) => c.outcome === "skipped").length,
       warnungen: all.reduce((sum, c) => sum + c.warnings.length, 0),
+      ausnahmen: this.ausnahmen,
       regeln: Object.fromEntries(loadRules().map((r) => [r.id, this.ruleOutcome(r)])),
       bericht: lines.map(([text]) => text),
     };
@@ -249,6 +265,7 @@ module.exports = async function* report(source) {
     if (event.type === "test:pass") bericht.add(event.data, event.data.skip !== undefined ? "skipped" : "passed");
     else if (event.type === "test:fail") bericht.add(event.data, "failed");
     else if (event.type === "test:diagnostic" && String(event.data.message).startsWith(WARNUNG)) bericht.warn(event.data);
+    else if (event.type === "test:diagnostic" && String(event.data.message).startsWith(AUSNAHME)) bericht.ausnahmen.push(event.data.message.slice(AUSNAHME.length));
   }
   const lines = bericht.render();
   const color = process.stdout.isTTY;

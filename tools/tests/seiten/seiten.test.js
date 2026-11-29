@@ -41,10 +41,15 @@ before(async () => {
 });
 after(pruefer.schliessen);
 
+/** Befunde zu diesen Regeln (leer: axe-Funde ohne eigene Regel), ohne die durch eine Ausnahme gedeckten. */
+function fundeZu(ergebnis, regeln) {
+  const treffer = (b) => (regeln.length ? regeln.includes(b.regel) : b.regel === null);
+  return ergebnis.funde.filter(([, b]) => treffer(b) && (b.ausnahme === null || b.ausnahme === undefined));
+}
+
 /** Die roten Befunde, an denen die Prüfung zu diesem Eintrag aus pruefungen.json scheitert. */
 function roteBefunde(ergebnis, regeln) {
-  const funde = ergebnis.funde.filter(([, b]) => (regeln.length ? regeln.includes(b.regel) : b.regel === null));
-  return funde.filter(([, b]) => b.stufe === "rot");
+  return fundeZu(ergebnis, regeln).filter(([, b]) => b.stufe === "rot");
 }
 
 function meldung(funde) {
@@ -84,12 +89,26 @@ test("Seiten | Negativfall: fehlendes Label, „OK“ und Kontrast werden rot | 
   assert.deepEqual(rot, erwartet, `rot: ${rot.join(", ") || "nichts"}, erwartet ${erwartet.join(", ")}`);
 });
 
+test("Seiten | Ausnahmen aus tests/seiten.json greifen (Abschnitt „Ausnahmen“) |  | ", (t) => {
+  const alle = pruefer.ausnahmen();
+  if (!alle.length) return;
+  if (startFehler) throw startFehler;
+  for (const a of alle) {
+    const treffer = Object.entries(lauf).flatMap(([id, e]) => e.funde.filter(([, b]) => b.ausnahme === a.nr).map(() => id));
+    const faelle = [...new Set(treffer)].sort();
+    const wo = treffer.length ? `greift bei ${treffer.length} Befunden (${faelle.join(", ")})` : "greift nicht";
+    // Abschnitt „Ausnahmen“ im Prüfbericht (report.js)
+    t.diagnostic(`Ausnahme: ${a.nr}. ${a.regel} · ${a.seite} · ${a.element} · ${wo}\nBegründung: ${a.begruendung}`);
+    if (!treffer.length) t.diagnostic(`Warnung: Ausnahme ${a.nr} (${a.regel} ${a.element}) greift nicht: entfernen`);
+  }
+});
+
 // Eine Prüfung je aktivem Eintrag in tools/seiten/pruefungen.json (in beiden Golden Mastern gleich)
 for (const { bereich, titel, regeln } of pruefer.AKTIV) {
   pruefung(bereich, titel, regeln, (fall, t) => {
     const ergebnis = lauf[fall.id];
     if (ergebnis.fehler) return t.skip("Seite nicht geladen");
-    const funde = ergebnis.funde.filter(([, b]) => (regeln.length ? regeln.includes(b.regel) : b.regel === null));
+    const funde = fundeZu(ergebnis, regeln);
     const rot = roteBefunde(ergebnis, regeln);
     assert.ok(!rot.length, rot.length ? meldung(rot) : "");
     if (funde.length) t.diagnostic(`Warnung: ${meldung(funde)}`);

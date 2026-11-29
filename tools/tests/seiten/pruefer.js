@@ -53,10 +53,10 @@ async function schliessen() {
 }
 
 /** axe-core und hka-regeln.js in die geladene Seite bringen und prüfen (alle: auch nicht aktive Prüfungen). */
-async function befunde(page, alle = false) {
+async function befunde(page, { alle = false, ausnahmen = [], markieren = false } = {}) {
   await page.addScriptTag({ path: path.join(SKRIPTE, "axe.min.js") });
   await page.addScriptTag({ path: path.join(SKRIPTE, "hka-regeln.js") });
-  return page.evaluate((a) => globalThis.hkaSeitenpruefung({ alle: a }), alle);
+  return page.evaluate((optionen) => globalThis.hkaSeitenpruefung(optionen), { alle, ausnahmen, markieren });
 }
 
 /** Ein Befund in einer Zeile: Regel, Element, Text, Meldung. */
@@ -125,7 +125,7 @@ function seitenliste() {
   }
   if (!daten || typeof daten !== "object" || !Array.isArray(daten.seiten)) return { daten: {}, probleme: [`${rel} braucht eine Liste „seiten“`] };
   const probleme = [];
-  const fremd = Object.keys(daten).filter((k) => !["seiten", "keine_seiten"].includes(k)).sort();
+  const fremd = Object.keys(daten).filter((k) => !["seiten", "keine_seiten", "ausnahmen"].includes(k)).sort();
   if (fremd.length) probleme.push(`${rel}: unbekannte Felder ${fremd.join(", ")}`);
   const bekannt = personen();
   daten.seiten.forEach((seite, i) => {
@@ -160,7 +160,46 @@ function seitenliste() {
   } else {
     for (const [p, grund] of Object.entries(keine)) if (!String(grund).trim()) probleme.push(`keine_seiten ${p}: Grund fehlt`);
   }
+  const liste = daten.ausnahmen ?? [];
+  if (!Array.isArray(liste)) {
+    probleme.push(`${rel}: „ausnahmen“ ist eine Liste`);
+  } else {
+    const seiten = daten.seiten.map((x) => x?.pfad);
+    liste.forEach((a, i) => probleme.push(...ausnahmeFehler(i + 1, a, seiten)));
+  }
   return { daten, probleme };
+}
+
+const AUSNAHME_FELDER = ["regel", "seite", "element", "begruendung"];
+const GANZE_SEITE = ["*", "html", "body", ":root"]; // kein globaler Schalter: eine Ausnahme gilt für ein Element
+const MIN_BEGRUENDUNG = 10;
+
+/** Probleme einer Ausnahme aus tests/seiten.json (leer, wenn sie gültig ist). */
+function ausnahmeFehler(nr, a, seiten) {
+  if (!a || typeof a !== "object" || Array.isArray(a)) return [`Ausnahme ${nr}: ist kein Objekt mit ${AUSNAHME_FELDER.join(", ")}`];
+  const name = `Ausnahme ${nr} (${a.regel ?? "?"} auf ${a.seite ?? "?"})`;
+  const probleme = [];
+  const text = (f) => typeof a[f] === "string" && a[f].trim() !== "";
+  const fremd = Object.keys(a).filter((k) => !AUSNAHME_FELDER.includes(k)).sort();
+  if (fremd.length) probleme.push(`${name}: unbekannte Felder ${fremd.join(", ")}`);
+  const fehlt = AUSNAHME_FELDER.slice(0, 3).filter((f) => !text(f));
+  if (fehlt.length) probleme.push(`${name}: ${fehlt.join(", ")} fehlt`);
+  if (typeof a.begruendung !== "string" || a.begruendung.trim().length < MIN_BEGRUENDUNG) {
+    probleme.push(`${name}: Begründung fehlt oder ist zu kurz (Pflicht, mindestens ${MIN_BEGRUENDUNG} Zeichen)`);
+  }
+  const aktiv = [...new Set(AKTIV.flatMap((e) => e.regeln))].sort();
+  if (text("regel") && !aktiv.includes(a.regel)) probleme.push(`${name}: Regel wird nicht geprüft (geprüft: ${aktiv.join(", ")})`);
+  if (text("seite") && !seiten.includes(a.seite)) probleme.push(`${name}: Seite steht nicht unter „seiten“`);
+  if (text("element") && GANZE_SEITE.includes(a.element.trim())) {
+    probleme.push(`${name}: Element „${a.element}“ ist die ganze Seite; eine Ausnahme gilt für ein Element`);
+  }
+  return probleme;
+}
+
+/** Die Ausnahmen aus tests/seiten.json, je mit nr (ab 1); leer, wenn die Liste fehlerhaft ist. */
+function ausnahmen() {
+  const { daten, probleme } = seitenliste();
+  return probleme.length ? [] : (daten.ausnahmen ?? []).map((a, i) => ({ nr: i + 1, ...a }));
 }
 
 /** Jede GET-Route steht in tests/seiten.json (als Seite oder unter keine_seiten), jeder Eintrag hat eine Route. */
@@ -185,11 +224,13 @@ function faelle() {
   const { daten, probleme } = seitenliste();
   if (probleme.length) return [];
   const standard = personen().slice(0, 1);
+  const alleAusnahmen = ausnahmen();
   return daten.seiten.flatMap((seite) => {
     const leute = seite.personen?.length ? seite.personen : standard;
+    const hier = alleAusnahmen.filter((a) => a.seite === seite.pfad).map(({ nr, regel, element }) => ({ nr, regel, element }));
     return leute.flatMap((person) => Object.keys(SPRACHEN).map((sprache) => ({
       id: `${sprache} ${seite.pfad}${leute.length > 1 ? ` (${person})` : ""}`,
-      pfad: seite.pfad, sprache, person, zustaende: seite.zustaende ?? [],
+      pfad: seite.pfad, sprache, person, zustaende: seite.zustaende ?? [], ausnahmen: hier,
     })));
   });
 }
@@ -276,10 +317,10 @@ async function schritt(page, s) {
 }
 
 /** Geladene Seite und ihre Dialoge prüfen, dann jeden eigenen Zustand: neu laden, Schritte, prüfen. */
-async function pruefeZustaende(page, laden, eigene, ergebnis) {
+async function pruefeZustaende(page, laden, eigene, ergebnis, ausnahmen = []) {
   for await (const zustand of dialoge(page)) {
     ergebnis.zustaende.push(zustand);
-    for (const befund of await befunde(page)) ergebnis.funde.push([zustand, befund]);
+    for (const befund of await befunde(page, { ausnahmen })) ergebnis.funde.push([zustand, befund]);
   }
   for (const eigener of eigene) {
     await laden();
@@ -291,7 +332,7 @@ async function pruefeZustaende(page, laden, eigene, ergebnis) {
       }
     }
     ergebnis.zustaende.push(eigener.name);
-    for (const befund of await befunde(page)) ergebnis.funde.push([eigener.name, befund]);
+    for (const befund of await befunde(page, { ausnahmen })) ergebnis.funde.push([eigener.name, befund]);
   }
 }
 
@@ -317,7 +358,7 @@ async function pruefe(b, basis, fall, html = "") {
       ergebnis.fehler = `Status ${antwort ? antwort.status() : "keine Antwort"}, ${typ || "ohne Content-Type"}`;
       return ergebnis;
     }
-    await pruefeZustaende(page, () => page.goto(basis + fall.pfad, { waitUntil: "load" }), fall.zustaende, ergebnis);
+    await pruefeZustaende(page, () => page.goto(basis + fall.pfad, { waitUntil: "load" }), fall.zustaende, ergebnis, fall.ausnahmen);
   } catch (error) {
     ergebnis.fehler = String(error.message).split("\n")[0];
   } finally {
@@ -337,7 +378,8 @@ function schreibeBefunde(ergebnisse) {
     if (e.fehler) zeilen.push(`| ${id} | – | rot | – | – | Seite nicht geprüft: ${e.fehler} |`);
     for (const [zustand, b] of e.funde) {
       const element = `\`${b.element}\`${b.text ? ` „${b.text}“` : ""}`;
-      const spalten = [id, zustand, b.stufe, b.regel ?? b.quelle, element, b.meldung];
+      const stufe = b.ausnahme !== null && b.ausnahme !== undefined ? `Ausnahme ${b.ausnahme}` : b.stufe;
+      const spalten = [id, zustand, stufe, b.regel ?? b.quelle, element, b.meldung];
       zeilen.push(`| ${spalten.map((s) => s.replaceAll("|", "\\|")).join(" | ")} |`);
     }
   }
@@ -349,5 +391,5 @@ function schreibeBefunde(ergebnisse) {
 
 module.exports = {
   ROOT, SKRIPTE, BEISPIELE, AXE_SHA256, OHNE_SEITEN, PRUEFUNGEN, AKTIV, NEGATIVFALL, browser, schliessen, befunde, zeile,
-  routen, passt, seitenliste, abgleich, faelle, app, pruefe, pruefeZustaende, schreibeBefunde,
+  routen, passt, seitenliste, abgleich, ausnahmeFehler, ausnahmen, faelle, app, pruefe, pruefeZustaende, schreibeBefunde,
 };
