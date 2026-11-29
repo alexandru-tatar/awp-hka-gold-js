@@ -18,17 +18,23 @@ const pruefer = require("./pruefer");
 const FAELLE = pruefer.faelle();
 let lauf = null;
 
+let startFehler = null; // App oder Browser startet nicht: jeder Fall meldet es (wie die Fixture in Python)
+
 before(async () => {
   if (!FAELLE.length) return;
-  const { basis, stop } = await pruefer.app();
   try {
     const b = await pruefer.browser();
-    lauf = {};
-    for (const fall of FAELLE) lauf[fall.id] = await pruefer.pruefe(b, basis, fall);
-  } finally {
-    await stop();
+    const { basis, stop } = await pruefer.app();
+    try {
+      lauf = {};
+      for (const fall of FAELLE) lauf[fall.id] = await pruefer.pruefe(b, basis, fall);
+    } finally {
+      await stop();
+    }
+    pruefer.schreibeBefunde(lauf);
+  } catch (error) {
+    startFehler = error;
   }
-  pruefer.schreibeBefunde(lauf);
 });
 after(pruefer.schliessen);
 
@@ -42,7 +48,12 @@ function pruefung(bereich, titel, regeln, fn) {
   const name = (fall) => [bereich, titel, regeln.join(", "), fall].join(" | ");
   // Seitenliste fehlt oder ist fehlerhaft: jede Prüfung einmal übersprungen, Grund im Bericht
   if (!FAELLE.length) test(name("keine Seiten"), { skip: pruefer.OHNE_SEITEN }, () => {});
-  for (const fall of FAELLE) test(name(fall.id), (t) => fn(fall, t));
+  for (const fall of FAELLE) {
+    test(name(fall.id), (t) => {
+      if (startFehler) throw startFehler;
+      return fn(fall, t);
+    });
+  }
 }
 
 test("Seiten | Seitenliste tests/seiten.json passt zu den Routen der App |  | ", () => {

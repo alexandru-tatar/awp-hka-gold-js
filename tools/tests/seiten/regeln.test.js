@@ -107,3 +107,22 @@ pruefung("Gleichlauf mit Python", "Regeln, axe-core und Beispielseiten byte-glei
     assert.ok(fs.readFileSync(datei).equals(fs.readFileSync(andere)), `${rel} ist im Python-Golden-Master anders`);
   }
 }, { skip: !fs.existsSync(PY_ROOT) && "awp-hka-gold-python liegt nicht neben diesem Repository" });
+
+/** Python legt browsers.json in .venv/lib/python3.x/site-packages/playwright/driver/package/ ab. */
+function pythonBrowsers() {
+  const lib = path.join(PY_ROOT, ".venv", "lib");
+  if (!fs.existsSync(lib)) return null;
+  for (const version of fs.readdirSync(lib).filter((d) => d.startsWith("python3"))) {
+    const datei = path.join(lib, version, "site-packages", "playwright", "driver", "package", "browsers.json");
+    if (fs.existsSync(datei)) return datei;
+  }
+  return null;
+}
+
+const chromium = (datei) => JSON.parse(fs.readFileSync(datei, "utf-8")).browsers.find((b) => b.name === "chromium").revision;
+
+pruefung("Gleichlauf mit Python", "Playwright nutzt dieselbe Chromium-Revision", [], () => {
+  const andere = pythonBrowsers();
+  const eigene = chromium(path.join(path.dirname(require.resolve("playwright-core")), "browsers.json"));
+  assert.equal(eigene, chromium(andere), `JavaScript Chromium ${eigene}, Python ${chromium(andere)}: Versionen abstimmen`);
+}, { skip: !fs.existsSync(PY_ROOT) ? "awp-hka-gold-python liegt nicht neben diesem Repository" : !pythonBrowsers() && ".venv fehlt im Python-Golden-Master (uv sync)" });

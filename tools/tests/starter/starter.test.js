@@ -55,6 +55,13 @@ pruefung("Aufbau", "Befehle dev, start, test, lint, docker, lock, sdk-update", [
   for (const wanted of ["dev", "start", "test", "lint", "docker", "lock", "sdk-update"]) assert.ok(targets.has(wanted), wanted);
 });
 
+pruefung("Aufbau", "Seitenprüfung: make browser, make check-seiten, Teil von make check", [], () => {
+  const targets = makeTargets();
+  for (const wanted of ["browser", "check-seiten"]) assert.ok(targets.has(wanted), wanted);
+  const check = /^check:.*?(?=^\S)/ms.exec(readText("Makefile"));
+  assert.ok(check?.[0].includes("check-seiten"), "make check ruft check-seiten nicht auf");
+});
+
 pruefung("Aufbau", "Keine .env-Datei im Repository", ["R-SEC-1"], () => {
   assert.deepEqual(fs.readdirSync(ROOT).filter((f) => f === ".env" || f.startsWith(".env.")), []);
 });
@@ -89,7 +96,7 @@ pruefung("Abhängigkeiten und Lint", "Keine verbotenen Abhängigkeiten", ["R-SCH
 
 pruefung("Abhängigkeiten und Lint", "Testwerkzeuge nur in devDependencies", [], () => {
   const names = Object.keys(readJson("package.json").dependencies ?? {});
-  assert.deepEqual(names.filter((n) => ["jest", "eslint", "@eslint/js", "globals"].includes(n)), []);
+  assert.deepEqual(names.filter((n) => ["jest", "eslint", "@eslint/js", "globals", "playwright", "playwright-core"].includes(n)), []);
 });
 
 pruefung("Abhängigkeiten und Lint", "ESLint-Verbote vollständig, keine Ausnahmen für src/", ["R-SCHN-1", "R-PORT-1", "R-PORT-6"], () => {

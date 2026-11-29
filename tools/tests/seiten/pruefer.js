@@ -186,7 +186,7 @@ function faelle() {
   return daten.seiten.flatMap((seite) => {
     const leute = seite.personen?.length ? seite.personen : standard;
     return leute.flatMap((person) => Object.keys(SPRACHEN).map((sprache) => ({
-      id: `${sprache} ${seite.pfad}${leute.length > 1 ? ` · ${person}` : ""}`,
+      id: `${sprache} ${seite.pfad}${leute.length > 1 ? ` (${person})` : ""}`,
       pfad: seite.pfad, sprache, person, zustaende: seite.zustaende ?? [],
     })));
   });
