@@ -101,7 +101,8 @@ function ciInfo() {
 
 function laufZeile(bericht) {
   return `${bericht.ergebnis} · ${bericht.pruefungen} Prüfungen (${bericht.einzelfaelle} Einzelfälle) · ` +
-    `${bericht.fehler} Fehler · ${bericht.uebersprungen} übersprungen`;
+    `${bericht.fehler} Fehler · ${bericht.uebersprungen} übersprungen` +
+    (bericht.warnungen ? ` · ${bericht.warnungen} Warnungen` : "");
 }
 
 /** Bewertet einen Punkt der Checkliste: [x] nur, wenn der Lauf ihn vollständig belegt. */
@@ -128,11 +129,19 @@ function bewerte(beleg, ctx) {
 
   if (beleg === "regeln") {
     if (!starter) return { ok: false, hinweis: "Skills stimmig; Einhaltung im Starter nur mit make check-starter" };
-    const regeln = Object.entries(starter.regeln);
-    const geprueft = regeln.filter(([, o]) => o === "passed" || o === "failed");
+    // Starter und Seitenprüfung zusammen: Fehler vor Warnung vor bestanden
+    const rang = { failed: 3, warned: 2, passed: 1 };
+    const stand = { ...starter.regeln };
+    for (const b of ctx.berichte.filter((x) => x.art === "seiten")) {
+      for (const [id, o] of Object.entries(b.regeln)) if ((rang[o] ?? 0) > (rang[stand[id]] ?? 0)) stand[id] = o;
+    }
+    const regeln = Object.entries(stand);
+    const geprueft = regeln.filter(([, o]) => o in rang);
     const fehler = regeln.filter(([, o]) => o === "failed").map(([id]) => id);
+    const warnungen = regeln.filter(([, o]) => o === "warned").map(([id]) => id);
     if (fehler.length) return { ok: false, hinweis: `✘ Fehler bei ${fehler.join(", ")}` };
-    return { ok: false, hinweis: `teilweise automatisch: ${geprueft.length} von ${regeln.length} Einzelregeln bestanden; übrige prüft der Reviewer` };
+    const hinweis = warnungen.length ? `; Warnung bei ${warnungen.join(", ")}` : "";
+    return { ok: false, hinweis: `teilweise automatisch: ${geprueft.length} von ${regeln.length} Einzelregeln bestanden${hinweis}; übrige prüft der Reviewer` };
   }
 
   if (beleg === "manifest") {

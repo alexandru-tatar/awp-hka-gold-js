@@ -20,8 +20,10 @@ const { ROOT, SKILL_NAMES, SKILLS_DIR, loadSkill } = require("./common");
 const nachweis = require("./pruefnachweis");
 
 const WIDTH = 100;
-const MARK = { passed: "✔", failed: "✘", skipped: "○" };
-const COLOR = { passed: "\x1b[32m", failed: "\x1b[31m", skipped: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
+const MARK = { passed: "✔", failed: "✘", skipped: "○", warned: "!" };
+const COLOR = { passed: "\x1b[32m", failed: "\x1b[31m", skipped: "\x1b[33m", warned: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
+// Ein bestandener Test meldet eine Warnung mit t.diagnostic(`${WARNUNG}…`) (soll-Regeln der Seitenprüfung)
+const WARNUNG = "Warnung: ";
 // Art des Laufs: Titel im Nachweis, „Abdeckung … durch …“, „… geprüft“
 const LAUF = {
   skills: ["Skills", "die Skills", "In den Skills"],
@@ -60,6 +62,7 @@ class Bericht {
     this.mode = art ?? "starter";
     this.started = Date.now();
     this.git = nachweis.gitInfo();
+    this.letzter = new Map(); // Testdatei → zuletzt bestandener Test (für dessen Warnungen)
   }
 
   add(data, outcome) {
@@ -68,10 +71,11 @@ class Bericht {
     const [bereich, titel, regeln, fall] = parts;
     const key = `${bereich}|${titel}`;
     if (!this.checks.has(key)) {
-      this.checks.set(key, { bereich, titel, regeln: regeln ? regeln.split(", ") : [], outcome: "passed", cases: 0, failedCases: [], messages: [], skipReason: "" });
+      this.checks.set(key, { bereich, titel, regeln: regeln ? regeln.split(", ") : [], outcome: "passed", cases: 0, failedCases: [], messages: [], skipReason: "", warnedCases: [], warnings: [] });
     }
     const check = this.checks.get(key);
     check.cases += 1;
+    this.letzter.set(data.file, outcome === "passed" ? { check, fall } : null);
     if (outcome === "failed") {
       check.outcome = "failed";
       check.failedCases.push(fall);
@@ -80,6 +84,16 @@ class Bericht {
       check.outcome = "skipped";
       check.skipReason = typeof data.skip === "string" ? data.skip : "";
     }
+  }
+
+  /** Warnung des zuletzt bestandenen Tests derselben Datei: Der Test bleibt bestanden, der Bericht zeigt „!“. */
+  warn(data) {
+    const letzter = this.letzter.get(data.file);
+    if (!letzter) return;
+    const { check, fall } = letzter;
+    if (check.outcome === "passed" || check.outcome === "skipped") check.outcome = "warned";
+    check.warnedCases.push(fall);
+    check.warnings.push(short(data.message.slice(WARNUNG.length), WIDTH - 12));
   }
 
   get titel() {
@@ -111,7 +125,7 @@ class Bericht {
     for (const [area, checks] of byArea) {
       number += 1;
       add("");
-      add(` ${number}. ${area}  (${checks.filter((c) => c.outcome === "passed").length}/${checks.length})`, "bold");
+      add(` ${number}. ${area}  (${checks.filter((c) => c.outcome === "passed" || c.outcome === "warned").length}/${checks.length})`, "bold");
       for (const c of checks) {
         const count = c.cases > 1 ? `${c.cases - c.failedCases.length}/${c.cases}` : "";
         add(`   ${MARK[c.outcome]} ${pad(short(c.titel, 62), 62)} ${padLeft(count, 6)}  ${c.regeln.join(", ")}`, c.outcome);
@@ -120,6 +134,7 @@ class Bericht {
         } else if (c.outcome === "skipped") {
           add(`       → übersprungen: ${short(c.skipReason, WIDTH - 22)}`, "skipped");
         }
+        c.warnedCases.forEach((fall, i) => add(`       ! ${fall ? `[${fall}] ` : ""}Warnung: ${c.warnings[i]}`, "warned"));
       }
     }
 
@@ -130,11 +145,12 @@ class Bericht {
     const all = [...this.checks.values()];
     const failed = all.filter((c) => c.outcome === "failed");
     const skipped = all.filter((c) => c.outcome === "skipped");
+    const warned = all.reduce((sum, c) => sum + c.warnings.length, 0);
     const cases = all.reduce((sum, c) => sum + c.cases, 0);
     const seconds = ((Date.now() - this.started) / 1000).toFixed(2).replace(".", ",");
     add(
       ` Gesamtergebnis: ${failed.length ? "NICHT BESTANDEN" : "BESTANDEN"}  ·  ${all.length} Prüfungen (${cases} Einzelfälle)  ·  ` +
-        `${failed.length} Fehler  ·  ${skipped.length} übersprungen  ·  ${seconds} s`,
+        `${failed.length} Fehler  ·  ${skipped.length} übersprungen  ·  ${warned ? `${warned} Warnungen  ·  ` : ""}${seconds} s`,
       failed.length ? "failed" : "passed",
     );
     add(double, "bold");
@@ -153,7 +169,8 @@ class Bericht {
       out.push([` Abdeckung der Einzelregeln durch ${durch} (${rules.length}, davon ${must} „muss“)`, "bold"]);
       const covered = rules.filter((r) => this.ruleOutcome(r) !== null).length;
       out.push([`   ${im} geprüft: ${covered} von ${rules.length}. Die übrigen prüfen Pipeline oder Prüfskript.`, ""]);
-      out.push(["   Stand: ✔ bestanden · ✘ Fehler · ○ übersprungen · – hier nicht prüfbar", ""]);
+      const warnung = this.mode === "seiten" ? " · ! Warnung" : "";
+      out.push([`   Stand: ✔ bestanden · ✘ Fehler${warnung} · ○ übersprungen · – hier nicht prüfbar`, ""]);
     }
     let current = null;
     for (const rule of rules) {
@@ -178,6 +195,7 @@ class Bericht {
     const related = all.filter((c) => c.regeln.includes(rule.id));
     if (!related.length) return null;
     if (related.some((c) => c.outcome === "failed" && this.blames(c, rule.id))) return "failed";
+    if (related.some((c) => c.warnings.length)) return "warned";
     if (related.every((c) => c.outcome === "skipped")) return "skipped";
     return "passed";
   }
@@ -200,6 +218,7 @@ class Bericht {
       einzelfaelle: all.reduce((sum, c) => sum + c.cases, 0),
       fehler,
       uebersprungen: all.filter((c) => c.outcome === "skipped").length,
+      warnungen: all.reduce((sum, c) => sum + c.warnings.length, 0),
       regeln: Object.fromEntries(loadRules().map((r) => [r.id, this.ruleOutcome(r)])),
       bericht: lines.map(([text]) => text),
     };
@@ -229,6 +248,7 @@ module.exports = async function* report(source) {
   for await (const event of source) {
     if (event.type === "test:pass") bericht.add(event.data, event.data.skip !== undefined ? "skipped" : "passed");
     else if (event.type === "test:fail") bericht.add(event.data, "failed");
+    else if (event.type === "test:diagnostic" && String(event.data.message).startsWith(WARNUNG)) bericht.warn(event.data);
   }
   const lines = bericht.render();
   const color = process.stdout.isTTY;
