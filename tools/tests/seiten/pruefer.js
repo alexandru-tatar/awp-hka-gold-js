@@ -27,6 +27,7 @@ const OHNE_BROWSER = "Chromium für Playwright fehlt. Einmal ausführen: make br
 const OHNE_SEITEN = "keine Seiten: tests/seiten.json fehlt oder ist fehlerhaft (siehe Seitenliste)";
 const SPRACHEN = { de: "de-DE", en: "en-GB" };
 const PRUEFUNGEN = JSON.parse(fs.readFileSync(path.join(SKRIPTE, "pruefungen.json"), "utf-8"));
+const NEGATIVFALL = fs.readFileSync(path.join(SKRIPTE, "negativfall.html"), "utf-8");
 // Adressen, die keine Seiten der App sind
 const KEINE_SEITE = ["/healthz", "/__dev", "/_sdk/"];
 
@@ -293,12 +294,21 @@ async function pruefeZustaende(page, laden, eigene, ergebnis) {
   }
 }
 
-async function pruefe(b, basis, fall) {
+/** Die Antwort der App für diese Adresse holen und html vor </main> einbauen (Negativfall). */
+async function einbauen(context, url, html) {
+  await context.route(url, async (route) => {
+    const antwort = await route.fetch();
+    await route.fulfill({ response: antwort, body: (await antwort.text()).replace("</main>", `${html}</main>`) });
+  });
+}
+
+async function pruefe(b, basis, fall, html = "") {
   const ergebnis = { fehler: "", zustaende: [], funde: [] };
   const sprache = SPRACHEN[fall.sprache];
   const context = await b.newContext({ locale: sprache, extraHTTPHeaders: { "Accept-Language": `${sprache},${fall.sprache};q=0.9` } });
   try {
     await anmelden(context, basis, fall.person);
+    if (html) await einbauen(context, basis + fall.pfad, html);
     const page = await context.newPage();
     const antwort = await page.goto(basis + fall.pfad, { waitUntil: "load" });
     const typ = antwort?.headers()["content-type"] ?? "";
@@ -337,6 +347,6 @@ function schreibeBefunde(ergebnisse) {
 }
 
 module.exports = {
-  ROOT, SKRIPTE, BEISPIELE, AXE_SHA256, OHNE_SEITEN, PRUEFUNGEN, browser, schliessen, befunde, zeile,
+  ROOT, SKRIPTE, BEISPIELE, AXE_SHA256, OHNE_SEITEN, PRUEFUNGEN, NEGATIVFALL, browser, schliessen, befunde, zeile,
   routen, passt, seitenliste, abgleich, faelle, app, pruefe, pruefeZustaende, schreibeBefunde,
 };

@@ -17,6 +17,7 @@ const pruefer = require("./pruefer");
 
 const FAELLE = pruefer.faelle();
 let lauf = null;
+let negativ = null;
 
 let startFehler = null; // App oder Browser startet nicht: jeder Fall meldet es (wie die Fixture in Python)
 
@@ -28,6 +29,8 @@ before(async () => {
     try {
       lauf = {};
       for (const fall of FAELLE) lauf[fall.id] = await pruefer.pruefe(b, basis, fall);
+      // Negativfall (Abnahmekriterium 1): erste Seite mit eingebauten Verstößen, nicht in der Befundliste
+      negativ = await pruefer.pruefe(b, basis, FAELLE[0], pruefer.NEGATIVFALL);
     } finally {
       await stop();
     }
@@ -37,6 +40,12 @@ before(async () => {
   }
 });
 after(pruefer.schliessen);
+
+/** Die roten Befunde, an denen die Prüfung zu diesem Eintrag aus pruefungen.json scheitert. */
+function roteBefunde(ergebnis, regeln) {
+  const funde = ergebnis.funde.filter(([, b]) => (regeln.length ? regeln.includes(b.regel) : b.regel === null));
+  return funde.filter(([, b]) => b.stufe === "rot");
+}
 
 function meldung(funde) {
   const [zustand, befund] = funde[0];
@@ -67,13 +76,21 @@ pruefung("Seiten", "Jede Seite und jeder Zustand lädt im Entwicklungsmodus (Sta
   assert.ok(!lauf[fall.id].fehler, lauf[fall.id].fehler);
 });
 
+test("Seiten | Negativfall: fehlendes Label, „OK“ und Kontrast werden rot |  | ", { skip: !FAELLE.length && pruefer.OHNE_SEITEN }, () => {
+  if (startFehler) throw startFehler;
+  assert.ok(!negativ.fehler, negativ.fehler);
+  const erwartet = /data-hka-erwartet="([^"]*)"/.exec(pruefer.NEGATIVFALL)[1].split(",").sort();
+  const rot = [...new Set(pruefer.PRUEFUNGEN.flatMap((e) => roteBefunde(negativ, e.regeln).map(([, b]) => `${b.regel}:rot`)))].sort();
+  assert.deepEqual(rot, erwartet, `rot: ${rot.join(", ") || "nichts"}, erwartet ${erwartet.join(", ")}`);
+});
+
 // Eine Prüfung je Eintrag in tools/seiten/pruefungen.json (in beiden Golden Mastern gleich)
 for (const { bereich, titel, regeln } of pruefer.PRUEFUNGEN) {
   pruefung(bereich, titel, regeln, (fall, t) => {
     const ergebnis = lauf[fall.id];
     if (ergebnis.fehler) return t.skip("Seite nicht geladen");
     const funde = ergebnis.funde.filter(([, b]) => (regeln.length ? regeln.includes(b.regel) : b.regel === null));
-    const rot = funde.filter(([, b]) => b.stufe === "rot");
+    const rot = roteBefunde(ergebnis, regeln);
     assert.ok(!rot.length, rot.length ? meldung(rot) : "");
     if (funde.length) t.diagnostic(`Warnung: ${meldung(funde)}`);
   });
