@@ -13,7 +13,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { after } = require("node:test");
 const { PY_ROOT, pruefung } = require("../common");
-const { AXE_SHA256, BEISPIELE, ROOT, SKRIPTE, befunde, browser, schliessen, zeile } = require("./pruefer");
+const { AXE_SHA256, BEISPIELE, ROOT, SKRIPTE, abgleich, befunde, browser, passt, pruefeZustaende, schliessen, zeile } = require("./pruefer");
 
 after(schliessen);
 
@@ -48,6 +48,52 @@ pruefung("Prüfregeln", "Ein Befund nennt Element und Meldung", [], async () => 
   assert.equal(gefunden.length, 1);
   assert.equal(gefunden[0].element, "main > form > div.actions > button.btn.btn--primary");
   assert.ok(gefunden[0].text === "OK" && gefunden[0].quelle === "hka");
+});
+
+// Eigener Zustand wie in tests/seiten.json: erst ausfüllen, dann klicken, dann warten
+const WEITER = {
+  name: "Weiter mit Name",
+  schritte: [{ fuelle: "#name", wert: "Erika" }, { klick: "#weiter" }, { warte: "#ohne-label" }],
+};
+
+pruefung("Prüfregeln", "Zustände: Dialoge und Schritte aus tests/seiten.json werden geprüft", [], async () => {
+  const html = fs.readFileSync(path.join(BEISPIELE, "zustaende.html"), "utf-8");
+  const page = await (await browser()).newPage();
+  const ergebnis = { fehler: "", zustaende: [], funde: [] };
+  try {
+    await page.setContent(html);
+    await pruefeZustaende(page, () => page.setContent(html), [WEITER], ergebnis);
+  } finally {
+    await page.close();
+  }
+  assert.deepEqual(ergebnis.zustaende, ["Seite", "Dialog frage", "Weiter mit Name"]);
+  const ist = [...new Set(ergebnis.funde.map(([z, b]) => `${z}|${b.regel}|${b.stufe}`))].sort();
+  assert.deepEqual(ist, ["Dialog frage|R-A11Y-3|rot", "Weiter mit Name|R-A11Y-3|rot"]);
+});
+
+const ADRESSEN = {
+  "/ → /": true,
+  "/noten → /noten?semester=2": true,
+  "/noten/{id} → /noten/7": true,
+  "/noten/:id → /noten/7": true,
+  "/noten/{id} → /noten": false,
+  "/noten → /kurse": false,
+};
+
+pruefung("Prüfregeln", "Seitenliste: Adressen passen zu Routen mit Parametern", [], (fall) => {
+  const [route, pfad] = fall.split(" → ");
+  assert.equal(passt(route, pfad), ADRESSEN[fall]);
+}, { cases: Object.keys(ADRESSEN) });
+
+pruefung("Prüfregeln", "Seitenliste: fehlende Seite und Eintrag ohne Route werden gemeldet", [], () => {
+  const daten = { seiten: [{ pfad: "/" }, { pfad: "/alt" }], keine_seiten: { "/export.csv": "liefert CSV" } };
+  const probleme = abgleich(daten, ["/", "/export.csv", "/noten", "/noten/:id"]);
+  assert.deepEqual(probleme.map((p) => p.split(" (")[0]), [
+    "Seite /noten fehlt in tests/seiten.json",
+    "Seite /noten/:id fehlt in tests/seiten.json",
+    "Eintrag /alt in tests/seiten.json passt zu keiner GET-Route der App",
+  ]);
+  assert.ok(probleme[1].includes("mit einer Beispieladresse"));
 });
 
 // ── Gleichlauf mit dem Python-Golden-Master ──────────────────────────────────

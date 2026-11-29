@@ -3,9 +3,10 @@
 /**
  * Seitenprüfung der App (HKA-81): jede Seite im Entwicklungsmodus mit Fake-Daten, auf Deutsch und Englisch.
  *
- * Die App startet wie mit make dev. Für jede Seite prüft der Browser die Seite selbst und jeden Dialog,
- * den ein Knopf mit data-dialog-open öffnet (pruefer.js). Je Regel gibt es eine Prüfung mit einem Fall je
- * Seite und Sprache. Rot: muss-Regeln und axe-Funde serious/critical. Warnung: soll-Regeln (R-UI-4, R-DES-5)
+ * Die Seiten stehen in tests/seiten.json; jede GET-Route der App muss dort stehen. Die App startet wie mit
+ * make dev. Für jede Seite prüft der Browser die Seite selbst, jeden Dialog, den ein Knopf mit data-dialog-open
+ * öffnet, und die eigenen Zustände aus tests/seiten.json (pruefer.js). Je Regel gibt es eine Prüfung mit einem
+ * Fall je Seite, Sprache und Testperson. Rot: muss-Regeln und axe-Funde serious/critical. Warnung: soll-Regeln (R-UI-4, R-DES-5)
  * und axe-Funde moderate/minor; sie stehen im Bericht mit „!“, der Lauf bleibt grün.
  * Alle Befunde stehen zusätzlich in build/pruefberichte/seiten-befunde-aktuell.md.
  */
@@ -18,6 +19,7 @@ const FAELLE = pruefer.faelle();
 let lauf = null;
 
 before(async () => {
+  if (!FAELLE.length) return;
   const { basis, stop } = await pruefer.app();
   try {
     const b = await pruefer.browser();
@@ -37,10 +39,20 @@ function meldung(funde) {
 
 /** Wie `pruefung` in common.js, aber mit dem Testkontext für Warnungen (t.diagnostic, siehe report.js). */
 function pruefung(bereich, titel, regeln, fn) {
-  for (const fall of FAELLE) test([bereich, titel, regeln.join(", "), fall.id].join(" | "), (t) => fn(fall, t));
+  const name = (fall) => [bereich, titel, regeln.join(", "), fall].join(" | ");
+  // Seitenliste fehlt oder ist fehlerhaft: jede Prüfung einmal übersprungen, Grund im Bericht
+  if (!FAELLE.length) test(name("keine Seiten"), { skip: pruefer.OHNE_SEITEN }, () => {});
+  for (const fall of FAELLE) test(name(fall.id), (t) => fn(fall, t));
 }
 
-pruefung("Seiten", "Jede Seite lädt im Entwicklungsmodus (Status 200, HTML)", [], (fall) => {
+test("Seiten | Seitenliste tests/seiten.json passt zu den Routen der App |  | ", () => {
+  const { daten, probleme } = pruefer.seitenliste();
+  const alle = [...pruefer.abgleich(daten, pruefer.routen()), ...probleme]; // fehlende Seiten zuerst
+  const weitere = alle.length > 1 ? ` (+${alle.length - 1} weitere)` : "";
+  assert.ok(!alle.length, [`${alle[0]}${weitere}`, ...alle.slice(1)].join("\n"));
+});
+
+pruefung("Seiten", "Jede Seite und jeder Zustand lädt im Entwicklungsmodus (Status 200, HTML)", [], (fall) => {
   assert.ok(!lauf[fall.id].fehler, lauf[fall.id].fehler);
 });
 
