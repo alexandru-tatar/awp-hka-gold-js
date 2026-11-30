@@ -66,6 +66,7 @@ Die App speichert ihre Daten in SQLite (`node:sqlite`, ab Node 24.15 kein experi
 - **Nie** einen vorhandenen Eintrag ändern oder löschen. Bevorzugt `ADD COLUMN` und neue Tabellen; eine Tabelle neu aufbauen nur im Ausnahmefall.
 - **Test:** zu jeder Migration ein Test, der eine alte Datenbank migriert und prüft, dass die Daten erhalten bleiben (Vorlage: `tests/db.test.js`).
 - **Doppelte Einträge** verhindert eine `UNIQUE`-Regel, z. B. `UNIQUE (raum, datum, zeitfenster)` gegen Doppelbuchungen, nicht eine Abfrage vorher. Der Fehler hat `errcode` 2067.
+- **Sicherung:** Die Test-VM sichert `/data` jede Nacht und prüft dabei jede Datenbank; den Stand zeigt das Portal unter `/_portal/status`. Sichern und Wiederherstellen von Hand: [Betriebsanleitung, Kapitel 8](docs/betrieb/betriebsanleitung.md#8-sichern).
 
 Regeln für die KI: Skill `portal`, Regel R-PORT-8.
 
