@@ -108,7 +108,7 @@ pruefung("Regeln und Prüfungen", "Jede Regel hat Prüfart (A/H/M) und Prüfstel
   }
 }), cases);
 
-pruefung("Regeln und Prüfungen", "Zählung im README stimmt (40 / 33 muss / 7 soll)", [], () => {
+pruefung("Regeln und Prüfungen", "Zählung im README stimmt (41 / 34 muss / 7 soll)", [], () => {
   const rows = Object.fromEntries(tableRows(README.split("## Zuordnung der Skills zu den Regeln")[1]).map((r) => [r[0].replaceAll("`", ""), r]));
   let [total, must, should] = [0, 0, 0];
   for (const name of SKILL_NAMES) {
@@ -124,7 +124,7 @@ pruefung("Regeln und Prüfungen", "Zählung im README stimmt (40 / 33 muss / 7 s
   }
   const summe = rows["**Summe**"];
   assert.deepEqual(summe.slice(2, 5), [`**${total}**`, `**${must}**`, `**${should}**`]);
-  assert.deepEqual([total, must, should], [40, 33, 7]);
+  assert.deepEqual([total, must, should], [41, 34, 7]);
   assert.ok(README.includes(`**${total} Einzelregeln**`));
 });
 

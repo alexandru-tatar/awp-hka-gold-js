@@ -5,7 +5,7 @@
   "description": "HKA Portal-App (JavaScript-Golden-Master)",
   "license": "UNLICENSED",
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=24.15 <25"
   },
   "scripts": {
     "dev": "node --watch src/server.js",

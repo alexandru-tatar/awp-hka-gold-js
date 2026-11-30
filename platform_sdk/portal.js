@@ -8,6 +8,7 @@ const { Adapters } = require("./adapters");
 const bwsyncConnect = require("./adapters/bwsync/connect");
 const { Config } = require("./config");
 const devshim = require("./devshim");
+const { language, t } = require("./i18n");
 const { JwksCache } = require("./jwks");
 const { Layout } = require("./layout");
 const { portalMiddleware } = require("./middleware");
@@ -63,18 +64,29 @@ class Portal {
     return express.Router();
   }
 
-  /** Schützt eine Route für die genannten Rollen (403 sonst). Die Person steht in `req.portal.user`. */
+  /**
+   * Schützt eine Route für die genannten Rollen (403 sonst, im Browser als Seite im Seitenrahmen des Portals mit
+   * Weg zur Startseite). Die Person steht in `req.portal.user`.
+   */
   requires(...roles) {
     return (req, res, next) => {
       const user = req.portal?.user;
       if (!user) {
-        return pages.error(req, res, 401, "Anmeldung fehlt", "Bitte melden Sie sich im Portal an.");
+        return pages.error(req, res, 401, t("login_missing_title", req), t("login_required_detail", req));
       }
       if (!user.roles.some((r) => roles.includes(r))) {
-        return pages.error(req, res, 403, "Kein Zugriff", "Diese Seite ist für Ihre Rolle nicht freigegeben.");
+        return pages.errorInLayout(req, res, this._layout, 403, t("no_access_title", req), t("no_access_detail", req));
       }
       return next();
     };
+  }
+
+  /**
+   * Sprache der Person für diese Anfrage: "de" oder "en" (Standard Deutsch). Sie kommt aus `Accept-Language`; das
+   * Security-Gateway setzt den Header nach der Wahl im Portal. Eigene Texte der App folgen ihr (Regel R-UI-7).
+   */
+  language(req) {
+    return language(req);
   }
 
   url(pathName) {
