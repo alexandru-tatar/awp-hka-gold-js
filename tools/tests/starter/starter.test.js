@@ -520,6 +520,18 @@ pruefung("Image und Deploy", "make deploy überträgt genau das gebaute Tag, nie
   assert.ok(!(p.log() + remote).includes("latest"), "latest kommt vor");
 }), { skip: bashUndMake });
 
+pruefung("Image und Deploy", "make deploy setzt den Stand für die Statusseite (HKA-71)", [], () => mitPlatzhaltern((p) => {
+  const result = p.run("make", ["-s", "deploy", "VM=vm.example.invalid"], {
+    cwd: deployKopie(p.dir), OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00",
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const remote = p.remote();
+  // Tag aus der Image-Referenz; Bauzeit und Commit aus den Labels (Platzhalter liefern keine, dann leer)
+  assert.ok(remote.includes("-e PORTAL_IMAGE_TAG=test-20261125-1430 "), "Tag fehlt beim Start");
+  assert.ok(remote.includes("-e PORTAL_IMAGE_CREATED="), "Bauzeit fehlt beim Start");
+  assert.ok(remote.includes("-e PORTAL_IMAGE_REVISION="), "Commit fehlt beim Start");
+}), { skip: bashUndMake });
+
 const IMAGES = {
   "latest": ["ghcr.io/hka/app:latest", false],
   "ohne-tag": ["ghcr.io/hka/app", false],
