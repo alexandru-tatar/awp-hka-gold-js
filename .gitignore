@@ -1,6 +1,8 @@
 node_modules/
 coverage/
 build/
+# Lokale Daten der App, wenn DATA_DIR fehlt (src/db.js), samt app.db-wal und app.db-shm
+data/
 .env
 .env.*
 .DS_Store
