@@ -4,8 +4,10 @@
  * Prüfnachweis nach der Confluence-Vorlage „Vorlage: User Story, Akzeptanzkriterien und Prüfnachweis“
  * (Vorlage B: Prüfnachweis, Checkliste Code-Review).
  *
- * Der automatische Lauf füllt aus, was er belegen kann (Datum, Commit, Prüfweg, Nachweis, Tests, Lint,
- * Regeln, Commit-Nachrichten). Alles andere bleibt [OFFEN] oder [ ] und prüft der Reviewer.
+ * Der Block „Prüfnachweis“ hat genau die Zeilen von Vorlage B; der Lauf trägt Pull Request und Commit ein.
+ * Den Block legt der Reviewer als Kommentar im Ticket an und füllt die übrigen Zeilen aus.
+ * In der Checkliste belegt der Lauf, was er prüfen kann (Tests, Lint, Regeln, Commit-Nachrichten);
+ * alles andere bleibt [ ] und prüft der Reviewer.
  *
  * Aufruf:
  *   make check-skills / make check-starter  →  report.js schreibt den Bericht eines Selbsttests
@@ -23,7 +25,6 @@ const { ROOT } = require("./common");
 const SPRACHE = "JavaScript";
 const REPORT_DIR = path.join(ROOT, "build", "pruefberichte");
 const VORLAGE = "https://hka-awp.atlassian.net/wiki/spaces/HKA/pages/19922945";
-const OFFEN = "[OFFEN]";
 const TICKET_RE = /^HKA-\d+\b/;
 const LAEUFE = [
   ["skills", "make check-skills", "Selbsttest Skills"],
@@ -84,6 +85,7 @@ function gitInfo() {
     commit,
     commits: log === null ? null : log.split("\n").filter(Boolean),
     basis,
+    sauber,
   };
 }
 
@@ -158,20 +160,20 @@ function bewerte(beleg, ctx) {
   return { ok: false, hinweis: "prüft der Reviewer (nicht vollständig automatisch geprüft)" };
 }
 
-/** Block „Vorlage B: Prüfnachweis“: gleiche Zeilen wie in Confluence, belegbare Felder ausgefüllt. */
+/**
+ * Block „Vorlage B: Prüfnachweis“ (Version 0.3): genau die Zeilen aus Confluence.
+ * Der Lauf trägt nur Pull Request (aus der Pipeline, lokal leer) und Commit ein.
+ */
 function vorlageB(ctx) {
-  const nachweis = [ctx.ci.lauf, `Prüfbericht ${ctx.datei}`].filter(Boolean).join(" · ");
+  const stand = `(Commit ${ctx.git.commit ?? "unbekannt"})`;
   return [
-    "Prüfnachweis (vom Reviewer ausfüllen, alle [OFFEN] ersetzen)",
-    `Geprüft von: ${OFFEN}`,
-    `Datum: ${datum(ctx.zeit)}`,
-    `Version/Commit: ${ctx.git.stand}`,
-    `Pull Request: ${ctx.ci.pullRequest ?? OFFEN}`,
-    `Prüfweg: automatisch (${ctx.befehle[0]}${ctx.befehle.length > 1 ? `: ${ctx.befehle.slice(1).join(", ")}` : ""})`,
-    `Ergebnis je Akzeptanzkriterium: ${OFFEN} (AK1 erfüllt / nicht erfüllt / nicht prüfbar, AK2 …)`,
-    `Nachweis (Link Pipeline / Protokoll / Screenshot): ${nachweis} · Gesamtergebnis ${ctx.ergebnis}`,
-    `Auf eigenem Rechner ausgeführt: ${ctx.ci.ci ? "nein (Pipeline)" : "ja"}`,
-    `Code-Review-Checkliste durchgegangen: ${OFFEN} (ja / nein)`,
+    "Prüfnachweis",
+    "Ergebnis: abgenommen / zurück an Umsetzung",
+    "Geprüft von, am:",
+    ctx.ci.pullRequest ? `Pull Request: ${ctx.ci.pullRequest} ${stand}` : `Pull Request: ${stand}`,
+    "AK1: ok / nicht ok / nur gelesen – geprüft mit: <Test, Befehl oder Link>",
+    "AK2: ok / nicht ok / nur gelesen – geprüft mit: <Test, Befehl oder Link>",
+    "Befunde: <[Muss] oder [Sollte] mit Datei oder Stelle, sonst „keine“>",
   ];
 }
 
@@ -187,6 +189,25 @@ function checkliste(ctx) {
  * Erzeugt Markdown (Datei) und Textzeilen (Konsole).
  * ctx: { titel, befehle, berichte: [Zusammenfassung aus report.js], nebenlaeufe: {lint?, test?}, zeit, datei }
  */
+// Absätze unter „Prüfnachweis (Vorlage B)“: wohin der Nachweis gehört und welcher Lauf zählt.
+// Ohne Jira-Ticket gehört der Nachweis in den Pull Request. Ein lokaler Lauf ist nur ein Selbsttest:
+// maßgeblich ist der Nachweis der Pipeline zum Pull Request (Commit und Link stimmen dort immer).
+function hinweise(ctx) {
+  const zeilen = [
+    "Den Prüfnachweis legt der Reviewer als Kommentar im Jira-Ticket an, ohne Jira-Ticket als Kommentar im " +
+      "Pull Request: Block kopieren, je Akzeptanzkriterium eine Zeile schreiben und die übrigen Zeilen ausfüllen.",
+  ];
+  if (!ctx.ci.ci) {
+    zeilen.push("Lokaler Lauf: nur Selbsttest, nicht kopieren. Maßgeblich ist der Nachweis der Pipeline zum Pull Request " +
+      "(Checks → Prüfung → Summary).");
+    if (ctx.git.sauber === false) {
+      zeilen.push("Achtung: Es gibt noch nicht committete Änderungen. Der Commit oben ist nicht der Stand, " +
+        "der in den Pull Request kommt.");
+    }
+  }
+  return zeilen;
+}
+
 function render(ctx) {
   ctx.git ??= gitInfo();
   ctx.ci ??= ciInfo();
@@ -208,8 +229,7 @@ function render(ctx) {
   md.push("");
 
   md.push("## 1. Prüfnachweis (Vorlage B)", "");
-  md.push("Sobald das Ticket auf **In Review** geht: diesen Block als Kommentar ins Jira-Ticket kopieren und den Reviewer zuweisen. " +
-    "Der Reviewer **bearbeitet diesen Kommentar** und ersetzt alle [OFFEN].", "");
+  for (const zeile of hinweise(ctx)) md.push(zeile, "");
   md.push("```text", ...block, "```", "");
 
   md.push("## 2. Checkliste Code-Review", "");
@@ -242,7 +262,8 @@ function render(ctx) {
     md.push(`## ${nummer}. ${b.titel}`, "", "```text", ...b.bericht, "```", "");
   }
 
-  const konsole = ["", " Prüfnachweis (Vorlage B) – in den Jira-Kommentar kopieren", " " + "─".repeat(60), ...block.map((z) => ` ${z}`), ""];
+  const konsole = ["", " Prüfnachweis (Vorlage B) – für den Kommentar im Ticket oder Pull Request", " " + "─".repeat(60), ...block.map((z) => ` ${z}`)];
+  konsole.push(...hinweise(ctx).slice(1).map((z) => ` ${z}`), "");
   konsole.push(" Checkliste Code-Review ([x] automatisch belegt)");
   for (const { abschnitt, punkte } of liste) {
     konsole.push(`   ${abschnitt}`);
@@ -305,6 +326,6 @@ function gesamt() {
   return ok ? 0 : 1;
 }
 
-module.exports = { dateiFuer, gitInfo, render, schreibe };
+module.exports = { dateiFuer, gitInfo, render, schreibe, vorlageB };
 
 if (require.main === module) process.exitCode = gesamt();
