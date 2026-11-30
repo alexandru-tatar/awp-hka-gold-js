@@ -43,7 +43,7 @@ cd awp-hka-gold-js
 ## DevContainer starten
 
 1. Stellen Sie sicher, dass Docker läuft. Wählen Sie im geöffneten Projekt **Ansicht → Befehlspalette → Dev Containers: Reopen in Container**. Verwenden Sie die vorhandene Konfiguration.
-2. Warten Sie auf die Einrichtung: Das Image wird geladen und `npm ci` installiert automatisch die Projektpakete. Beim ersten Start kann das mehrere Minuten dauern. Ein zusätzliches `npm install` ist nicht erforderlich.
+2. Warten Sie auf die Einrichtung: Das Image wird geladen und `npm ci` installiert automatisch die Projektpakete. Danach lädt `make browser` Chromium für die Seitenprüfung (`make check-seiten`) samt Systembibliotheken. Beim ersten Start kann das mehrere Minuten dauern. Ein zusätzliches `npm install` ist nicht erforderlich.
 3. Sobald die Verbindungsanzeige unten links den DevContainer zeigt, öffnen Sie **Terminal → Neues Terminal**. Dieses Terminal läuft im Container im Projektordner.
 
 Die Befehlsnamen können je nach Anzeigesprache übersetzt sein.
