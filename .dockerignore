@@ -9,4 +9,6 @@ tests
 tools
 .devcontainer
 .agents
+.claude
 data
+testdaten-sensibel

@@ -22,7 +22,7 @@ Den Python-Golden-Master (`awp-hka-gold-python/.agents/skills/`) gibt es mit den
 ├── portal/SKILL.md              Anmeldung, Rollen, Menü, Manifest, Links, Daten
 ├── pipeline-fehler/SKILL.md     rote Pipeline verständlich erklären
 ├── pipeline-fehler/fehlercodes.md   Katalog der Fehlercodes PF-nnn
-└── secrets/SKILL.md             Passwörter, Schlüssel, Token
+└── secrets/SKILL.md             Passwörter, Schlüssel, Token, Ordner testdaten-sensibel/
 ```
 
 Die KI liest immer zuerst die Hauptregeln der App (`AGENTS.md`; `CLAUDE.md` verweist nur darauf). `AGENTS.md` verlangt, vor der ersten Änderung alle Skills zu lesen, weil nicht jedes Werkzeug `.agents/skills/` von selbst lädt. Werkzeuge, die Skills selbst laden, nehmen nur den Skill, dessen `description` im Kopf der Datei zur Aufgabe passt. Deshalb beginnt jede Beschreibung mit „Verwenden, wenn …“ und nennt Wörter, die Menschen wirklich sagen.
@@ -37,7 +37,7 @@ Die KI liest immer zuerst die Hauptregeln der App (`AGENTS.md`; `CLAUDE.md` verw
 | `schnittstellen` | Daten aus Mail, Noten oder E-Akte | R-SCHN-1 bis R-SCHN-5 (5) | 5 | 0 |
 | `portal` | Anmeldung, Rollen, Menü, Manifest, Links, Daten, Fertigstellen | R-PORT-1 bis R-PORT-8 (8) | 7 | 1 |
 | `pipeline-fehler` | rote Pipeline, Fehlermeldung der Pipeline | R-PF-1 bis R-PF-4 (4) | 3 | 1 |
-| `secrets` | Passwort, Schlüssel, Token | R-SEC-1 bis R-SEC-4 (4) | 4 | 0 |
+| `secrets` | Passwort, Schlüssel, Token, Testdaten zu Personen (`testdaten-sensibel/`) | R-SEC-1 bis R-SEC-4 (4) | 4 | 0 |
 | **Summe** | | **41** | **34** | **7** |
 
 ## Prüfstellen und Prüfarten
@@ -83,3 +83,4 @@ Form und Zusammenhang der Skills prüft `make check-skills` ohne KI: Kopf, Regel
 8. **Hauptregeln der App (`AGENTS.md`):** Die Datei, die diese Skills nennt und lädt, gehört nicht zu HKA-41.
 9. **Prüfung der Seiten:** Geplant ist, dass `make test` die Seiten nach `build/a11y/` rendert und mit `tools/a11y-structural.mjs` (axe-core) prüft. Das gibt es noch nicht; bisher prüft `tests/app.test.js` nur einzelne Merkmale (`lang="de"`, Sprunglink, eine `<h1>`).
 10. **Verweisdateien für einzelne KI-Werkzeuge:** `CLAUDE.md` gibt es (HKA-83); sie verweist nur auf `AGENTS.md`. Weitere Verweisdateien ergänzt das Team von Hand, die Anleitung steht in `docs/ki-werkzeuge.md`. Offen: Welche KI-Assistenten die HKA freigibt (Datenschutz), und ob die Plattform die Verweisdateien später erzeugt (Architekturvorschlag, KI-Schicht, §7).
+11. **Sensible Testdaten (HKA-67):** Die Regel zum Ordner `testdaten-sensibel/` steht als Abschnitt im Skill `secrets`, ohne eigene Kennung. Sie zählt deshalb nicht zu den 41 Einzelregeln. Ob sie als `R-SEC-5` ins Regelpapier kommt, entscheidet das Team. Dann ändern sich die Zählung hier und `make check-skills`.

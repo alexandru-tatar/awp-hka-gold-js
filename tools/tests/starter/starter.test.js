@@ -5,7 +5,7 @@
  *
  * Prüft, dass der Starter die Vorgaben der Plattform erfüllt: Aufbau, Manifest, Abhängigkeiten,
  * ESLint-Verbote, Container, Image-Tag und Deploy, Gerüst der App, Anmeldung auf jeder Route,
- * unveränderte Portal-Bibliothek und Gleichlauf mit dem Python-Golden-Master. Die Tests bleiben grün, wenn eine Person ihre App im Starter baut,
+ * unveränderte Portal-Bibliothek, Ordner für sensible Testdaten und Gleichlauf mit dem Python-Golden-Master. Die Tests bleiben grün, wenn eine Person ihre App im Starter baut,
  * solange sie sich an die Regeln hält.
  *
  * Aufruf: make check-starter                  (ohne Container)
@@ -23,7 +23,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
-  ROOT, PY_ROOT, bannedModules, eslintConfig, isBanned, makeTargets, manifestErrors, pruefung, readJson, readText, walk,
+  ROOT, PY_ROOT, SKILLS_DIR, PY_SKILLS_DIR, bannedModules, eslintConfig, isBanned, loadSkill, makeTargets, manifestErrors,
+  pruefung, readJson, readText, walk,
 } = require("../common");
 
 process.chdir(ROOT); // Portal.fromEnv() liest manifest.json aus dem aktuellen Ordner
@@ -41,8 +42,8 @@ const nodeMajor = () => readText(".nvmrc").trim();
 
 const MANAGED = [
   "Makefile", "Dockerfile", ".dockerignore", ".gitignore", ".gitattributes", ".nvmrc", "package.json", "package-lock.json",
-  "eslint.config.js", "manifest.json", "README.md", ".agents/skills/README.md", "platform_sdk/VERSION", "platform_sdk/SHA256",
-  "platform_sdk/index.js", "src/app.js", "src/routes.js", "src/server.js", "src/db.js", "src/static/app.css",
+  "eslint.config.js", "manifest.json", "README.md", ".agents/skills/README.md", ".claude/settings.json", "testdaten-sensibel/LIESMICH.md",
+  "platform_sdk/VERSION", "platform_sdk/SHA256", "platform_sdk/index.js", "src/app.js", "src/routes.js", "src/server.js", "src/db.js", "src/static/app.css",
   "src/views/page.njk", "tests/helpers.js", "tests/app.test.js", "tests/db.test.js",
 ];
 
@@ -317,6 +318,64 @@ pruefung("Portal-Bibliothek", "platform_sdk/ wie in sdk-releases.json freigegebe
   const expected = JSON.parse(fs.readFileSync(releases, "utf-8"))[version].javascript;
   assert.equal(readText("platform_sdk/SHA256").trim(), expected);
 }, { skip: ["portal", "awp-hka-intranet-portal"].some((n) => fs.existsSync(path.join(ROOT, "..", n, "sdk", "sdk-releases.json"))) ? false : "Portal-Repository liegt nicht neben diesem Repository" });
+
+// ── Sensible Testdaten (HKA-67) ──────────────────────────────────────────────
+// AK3 prüft hier nur die Regel selbst. Dass Claude Code den Zugriff wirklich ablehnt, zeigt die Testanleitung
+// in docs/testdaten-sensibel.md; AK4 bestätigt zusätzlich eine zweite Person im Review.
+
+const TESTDATEN = "testdaten-sensibel";
+const DENY_TESTDATEN = [`Read(${TESTDATEN}/**)`, `Edit(${TESTDATEN}/**)`];
+const git = (...args) => run("git", args);
+const ohneGit = cp.spawnSync("git", ["--version"]).error || git("rev-parse", "--is-inside-work-tree").status !== 0 ? "kein Git-Repository" : false;
+
+pruefung("Sensible Testdaten", "testdaten-sensibel/LIESMICH.md: nur pseudonymisierte Daten, nie Echtdaten (AK1)", [], () => {
+  const text = readText(`${TESTDATEN}/LIESMICH.md`);
+  assert.ok(text.includes("**Nur pseudonymisierte Testdaten, nie Echtdaten.**"), "Grundsatz fehlt");
+  assert.ok(text.includes("Zuordnungstabelle") && text.includes("Plattform-Team"));
+});
+
+pruefung("Sensible Testdaten", "Dateien im Ordner nicht in git status, nur LIESMICH.md erfasst (AK2)", [], () => {
+  const probe = `_pruefung-hka67-${process.pid}`;
+  const dateien = [`${TESTDATEN}/${probe}.csv`, `${TESTDATEN}/${probe}/unterordner/liste.xlsx`];
+  try {
+    for (const datei of dateien) {
+      fs.mkdirSync(path.dirname(path.join(ROOT, datei)), { recursive: true });
+      fs.writeFileSync(path.join(ROOT, datei), "Pseudonym;Note\nP-0001;1,7\n", "utf-8");
+    }
+    const status = git("status", "--porcelain", "--untracked-files=all", "--", TESTDATEN).stdout.split("\n").filter(Boolean);
+    const andere = status.filter((z) => !z.endsWith(`${TESTDATEN}/LIESMICH.md`));
+    assert.deepEqual(andere, [], `git status zeigt Dateien aus ${TESTDATEN}/`);
+    for (const datei of dateien) assert.equal(git("check-ignore", "-q", datei).status, 0, `${datei} ist nicht ignoriert`);
+    assert.equal(git("check-ignore", "-q", `${TESTDATEN}/LIESMICH.md`).status, 1, "LIESMICH.md ist ignoriert");
+    const erfasst = git("ls-files", "--", TESTDATEN).stdout.split("\n").filter(Boolean);
+    assert.deepEqual(erfasst.filter((f) => f !== `${TESTDATEN}/LIESMICH.md`), [], "außer LIESMICH.md erfasst");
+  } finally {
+    fs.rmSync(path.join(ROOT, dateien[0]), { force: true });
+    fs.rmSync(path.join(ROOT, TESTDATEN, probe), { recursive: true, force: true });
+  }
+}, { skip: ohneGit });
+
+pruefung("Sensible Testdaten", "Claude Code: Deny-Regel für Lesen und Schreiben in .claude/settings.json (AK3)", [], () => {
+  const permissions = readJson(".claude/settings.json").permissions ?? {};
+  for (const regel of DENY_TESTDATEN) assert.ok((permissions.deny ?? []).includes(regel), `Deny-Regel fehlt: ${regel}`);
+  for (const liste of ["allow", "ask"]) {
+    assert.deepEqual((permissions[liste] ?? []).filter((r) => r.includes(TESTDATEN)), [], `${liste} nennt den Ordner`);
+  }
+});
+
+pruefung("Sensible Testdaten", "Regel „Ordner nicht lesen“ im Skill secrets und in AGENTS.md (AK4)", [], () => {
+  const skill = loadSkill(SKILLS_DIR, "secrets");
+  assert.ok(skill.section("Ordner `testdaten-sensibel/`").includes("Lesen Sie keine Datei in `testdaten-sensibel/`"));
+  assert.ok(skill.meta.description.includes(`${TESTDATEN}/`), "Kopf des Skills nennt den Ordner nicht");
+  assert.ok(skill.section("Vor dem").includes("Nichts aus `testdaten-sensibel/` gelesen"));
+  const agents = readText("AGENTS.md");
+  assert.ok(agents.includes("Lesen Sie nichts im Ordner `testdaten-sensibel/`"));
+  assert.ok(agents.includes("`.claude/settings.json`"), "AGENTS.md nennt die Sperre nicht als verwaltete Datei");
+});
+
+pruefung("Sensible Testdaten", "Ordner nicht im Build-Kontext des Containers (.dockerignore)", [], () => {
+  assert.ok(readText(".dockerignore").split(/\s+/).includes(TESTDATEN));
+});
 
 // ── Container (nur mit CHECK_DOCKER=1) ───────────────────────────────────────
 
@@ -599,6 +658,7 @@ pruefung("Gleichlauf mit Python", "Gleiche Pflichtdateien, gleiches Manifest, gl
   const common = [
     "Makefile", "Dockerfile", ".dockerignore", ".gitignore", "manifest.json", "README.md", ".agents/skills/README.md",
     "AGENTS.md", "CLAUDE.md", "platform_sdk/VERSION", "platform_sdk/SHA256", "tools/tests/skills", "tools/tests/starter",
+    ".claude/settings.json", "testdaten-sensibel/LIESMICH.md",
   ];
   for (const file of common) {
     assert.ok(fs.existsSync(path.join(ROOT, file)) && fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in einem der Repositories`);
@@ -614,6 +674,25 @@ pruefung("Gleichlauf mit Python", "tools/deploy.sh und tools/build-image.sh glei
   assert.ok(fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in awp-hka-gold-python`);
   assert.ok(fs.readFileSync(path.join(ROOT, file)).equals(fs.readFileSync(path.join(PY_ROOT, file))), `${file} weicht ab`);
 }, { cases: ["tools/deploy.sh", "tools/build-image.sh"], skip: skipPy });
+
+const zeilenTestdaten = (text) => text.split("\n").filter((zeile) => zeile.includes(TESTDATEN));
+
+pruefung("Gleichlauf mit Python", "Ordner testdaten-sensibel/, Sperre und Regel für die KI gleich (HKA-67, AK5)", [], () => {
+  for (const file of [`${TESTDATEN}/LIESMICH.md`, ".claude/settings.json"]) {
+    assert.ok(fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in awp-hka-gold-python`);
+    assert.ok(fs.readFileSync(path.join(ROOT, file)).equals(fs.readFileSync(path.join(PY_ROOT, file))), `${file} weicht ab`);
+  }
+  for (const file of [".gitignore", ".dockerignore"]) {
+    const ours = zeilenTestdaten(readText(file));
+    assert.ok(ours.length > 0, `${file} nennt ${TESTDATEN}/ nicht`);
+    assert.deepEqual(ours, zeilenTestdaten(pyText(file)), `${file}: Einträge für ${TESTDATEN}/ weichen ab`);
+  }
+  const jsSkill = loadSkill(SKILLS_DIR, "secrets");
+  const pySkill = loadSkill(PY_SKILLS_DIR, "secrets");
+  const titel = "Ordner `testdaten-sensibel/`";
+  assert.equal(jsSkill.section(titel), pySkill.section(titel), `Skill secrets: Abschnitt „${titel}“ weicht ab`);
+  assert.deepEqual(zeilenTestdaten(jsSkill.text), zeilenTestdaten(pySkill.text), "Skill secrets: Zeilen zum Ordner weichen ab");
+}, { skip: skipPy });
 
 pruefung("Gleichlauf mit Python", "Gleiche Prüfbereiche im Prüfbericht", [], () => {
   const own = (file) => fs.readFileSync(path.join(ROOT, "tools", "tests", file), "utf-8");
