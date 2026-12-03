@@ -98,9 +98,12 @@ class Skill {
   }
 }
 
+/** Textdatei lesen, Zeilenenden wie Pythons read_text() auf "\n" (CRLF aus einem Windows-Klon, HKA-149). */
+const readUtf8 = (file) => fs.readFileSync(file, "utf-8").replace(/\r\n?/g, "\n");
+
 function loadSkill(directory, name) {
   const file = path.join(directory, name, "SKILL.md");
-  const text = fs.readFileSync(file, "utf-8");
+  const text = readUtf8(file);
   const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
   if (!match) throw new Error(`${file}: Kopf (---) fehlt`);
   const meta = {};
@@ -131,7 +134,7 @@ function prose(markdown) {
 }
 
 const readJson = (file) => JSON.parse(fs.readFileSync(path.join(ROOT, file), "utf-8"));
-const readText = (file) => fs.readFileSync(path.join(ROOT, file), "utf-8");
+const readText = (file) => readUtf8(path.join(ROOT, file));
 
 /** Nach Ordnern und Namen geordnete Liste aller Dateien unter `dir` (relativ zu `dir`). */
 function walk(dir, suffix) {
