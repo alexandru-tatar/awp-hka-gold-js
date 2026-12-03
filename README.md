@@ -34,6 +34,7 @@ Das Skript `tools/deploy.sh` baut das Image wie `make docker` (`linux/amd64`) un
 - Voraussetzung: Zugang als `sadmin` (ssh, sudo). `slug` in `manifest.json` ist nicht mehr `meine-app`.
 - Fertiges Image statt lokal bauen: `make deploy VM=… IMAGE=ghcr.io/<owner>/<repo>@sha256:…`. Erlaubt sind ein festes Tag oder ein Digest, `latest` lehnt das Skript ab.
 - Welches Image eingespielt wurde, nennt die letzte Zeile der Ausgabe. Aufbau des Tags und Labels: [Image-Tag](docs/image-tag.md).
+- Der Container läuft in der Zeitzone Europe/Berlin, auch mit `IMAGE=…` und `compose.yml` ([Zeitzone](docs/zeitzone.md)).
 - Weitere Einstellungen stehen oben in `tools/deploy.sh`.
 
 ### Mehrere Container (optional)
@@ -161,7 +162,7 @@ Getrennt von den Tests der App in `tests/`. Sie laufen nicht mit `make test`. Si
 | Befehl | Was geprüft wird |
 |---|---|
 | `make check-skills` | `.agents/skills/`: Kopf, Regeln und Prüfungen (40 / 33 / 7), Zählung im README, JavaScript- und JSON-Beispiele, Verweise auf Befehle und Dateien, ESLint-Verbote, Beispielantworten, Satzlänge, Gleichlauf mit `awp-hka-gold-python` |
-| `make check-starter` | Aufbau, Manifest, Abhängigkeiten, ESLint-Verbote, `Dockerfile`, Gerüst der App, Vorlagen und CSS, 401 auf jeder Route, Portal-Bibliothek, Image-Tag und Deploy (mit Platzhaltern für `docker`, `ssh`, `scp`), Gleichlauf mit `awp-hka-gold-python`. Mit `CHECK_DOCKER=1` zusätzlich Container bauen und starten, dazu zwei Images in derselben Minute |
+| `make check-starter` | Aufbau, Manifest, Abhängigkeiten, ESLint-Verbote, `Dockerfile`, Gerüst der App, Vorlagen und CSS, 401 auf jeder Route, Portal-Bibliothek, Image-Tag und Deploy (mit Platzhaltern für `docker`, `ssh`, `scp`), Zeitzone Europe/Berlin mit Negativfall, Gleichlauf mit `awp-hka-gold-python`. Mit `CHECK_DOCKER=1` zusätzlich Container bauen und starten (auch `date +%Z`), dazu zwei Images in derselben Minute |
 | `make check-seiten` | jede Seite aus `tests/seiten.json` im Browser (siehe oben), Prüfregeln an Beispielseiten (auch die noch nicht aktiven), Negativfall: eingebautes fehlendes Label, „OK“ und zu wenig Kontrast müssen rot werden, Gleichlauf mit `awp-hka-gold-python` |
 | `make check` | alle drei Selbsttests, dazu `make lint` und `make test`; schreibt den gemeinsamen Prüfnachweis. Läuft nach einem Fehler weiter, damit der Nachweis immer entsteht |
 
