@@ -19,6 +19,7 @@ delete process.env.PORTAL_BASE_PATH;
 
 const assert = require("node:assert/strict");
 const cp = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -41,7 +42,8 @@ const nodeMajor = () => readText(".nvmrc").trim();
 
 const MANAGED = [
   "Makefile", "Dockerfile", ".dockerignore", ".gitignore", ".gitattributes", ".nvmrc", "package.json", "package-lock.json",
-  "eslint.config.js", "manifest.json", "README.md", ".agents/skills/README.md", "platform_sdk/VERSION", "platform_sdk/SHA256",
+  "eslint.config.js", "manifest.json", "README.md", ".pre-commit-config.yaml", "tools/commit-schutz.sh",
+  ".agents/skills/README.md", "platform_sdk/VERSION", "platform_sdk/SHA256",
   "platform_sdk/index.js", "src/app.js", "src/routes.js", "src/server.js", "src/db.js", "src/static/app.css",
   "src/views/page.njk", "tests/helpers.js", "tests/app.test.js", "tests/db.test.js",
 ];
@@ -584,6 +586,61 @@ pruefung("Image und Deploy", "Echter Build: Labels per docker inspect, Zähler -
   }
 }, { skip: dockerSkip });
 
+// ── Commit-Schutz (HKA-63) ───────────────────────────────────────────────────
+// Sicherung 1 von 3 gegen Secrets: Gitleaks läuft vor jedem Commit. tools/commit-schutz.sh richtet es im DevContainer
+// ein. Die Version muss überall dieselbe sein wie im Secret-Scan der Pipeline.
+
+const COMMIT_SCHUTZ = readText("tools/commit-schutz.sh");
+const PRE_COMMIT_CONFIG = readText(".pre-commit-config.yaml");
+const wert = (text, name) => text.match(new RegExp(String.raw`^\s*${name}:?=?\s*"?([^"\s]+)"?`, "m"))[1];
+
+pruefung("Commit-Schutz", "Gitleaks-Version und Prüfsumme wie in der Pipeline", ["R-SEC-1"], () => {
+  const pipeline = readText(".github/workflows/pruefung.yml");
+  const version = wert(pipeline, "GITLEAKS_VERSION");
+  assert.equal(wert(COMMIT_SCHUTZ, "GITLEAKS_VERSION"), version);
+  assert.equal(wert(COMMIT_SCHUTZ, "GITLEAKS_SHA256_X64"), wert(pipeline, "GITLEAKS_SHA256"));
+  assert.ok(PRE_COMMIT_CONFIG.includes("entry: gitleaks git --pre-commit --redact --staged"), "Hook gitleaks fehlt");
+  assert.ok(PRE_COMMIT_CONFIG.includes("pass_filenames: false"));
+});
+
+pruefung("Commit-Schutz", "DevContainer richtet den Commit-Schutz beim Erstellen ein", ["R-SEC-1"], () => {
+  assert.ok(readJson(".devcontainer/devcontainer.json").postCreateCommand.includes("bash tools/commit-schutz.sh"));
+});
+
+const commitWerkzeuge = ["gitleaks", "pre-commit"].some((cmd) => cp.spawnSync(cmd, ["--version"]).error)
+  ? "Gitleaks oder pre-commit fehlt (tools/commit-schutz.sh einrichten, im DevContainer automatisch)"
+  : false;
+
+pruefung("Commit-Schutz", "Commit ohne Secret geht durch, Commit mit Secret bricht ab", ["R-SEC-1"], () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-schutz-"));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
+  const ausfuehren = (cmd, args) => run(cmd, args, { cwd: dir, env, timeout: 300000 });
+  try {
+    ausfuehren("git", ["init", "-q"]);
+    fs.copyFileSync(path.join(ROOT, ".pre-commit-config.yaml"), path.join(dir, ".pre-commit-config.yaml"));
+    assert.equal(ausfuehren("pre-commit", ["install"]).status, 0);
+
+    fs.writeFileSync(path.join(dir, "hallo.txt"), "Hallo\n", "utf-8");
+    ausfuehren("git", ["add", "."]);
+    const ohne = ausfuehren("git", [...git, "commit", "-q", "-m", "ohne Secret"]);
+    assert.equal(ohne.status, 0, ohne.stdout + ohne.stderr);
+
+    // Erfundenes Token im Format eines GitHub-Tokens, erst zur Laufzeit gebaut: so findet der Secret-Scan der
+    // Pipeline es nicht in dieser Datei.
+    const zeichen = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const token = "ghp" + "_" + Array.from({ length: 36 }, () => zeichen[crypto.randomInt(zeichen.length)]).join("");
+    fs.writeFileSync(path.join(dir, "config.js"), `const TOKEN = "${token}";\n`, "utf-8");
+    ausfuehren("git", ["add", "config.js"]);
+    const mit = ausfuehren("git", [...git, "commit", "-q", "-m", "mit Secret"]);
+    assert.notEqual(mit.status, 0, "Commit mit Secret ist durchgegangen");
+    assert.match((mit.stdout + mit.stderr).toLowerCase(), /gitleaks/);
+    assert.equal(ausfuehren("git", ["log", "--oneline"]).stdout.trim().split("\n").length, 1, "Der Commit mit Secret steht im Verlauf");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, { skip: commitWerkzeuge });
+
 // ── Gleichlauf mit dem Python-Golden-Master (HKA-44, Kriterium 9) ────────────
 
 const skipPy = fs.existsSync(PY_ROOT) ? false : "awp-hka-gold-python liegt nicht neben diesem Repository";
@@ -610,10 +667,10 @@ pruefung("Gleichlauf mit Python", "Gleiche Pflichtdateien, gleiches Manifest, gl
   assert.equal(readText("platform_sdk/VERSION"), pyText("platform_sdk/VERSION"));
 }, { skip: skipPy });
 
-pruefung("Gleichlauf mit Python", "tools/deploy.sh und tools/build-image.sh gleich (HKA-65)", [], (file) => {
+pruefung("Gleichlauf mit Python", "Werkzeuge und Commit-Schutz gleich (HKA-65, HKA-63)", [], (file) => {
   assert.ok(fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in awp-hka-gold-python`);
   assert.ok(fs.readFileSync(path.join(ROOT, file)).equals(fs.readFileSync(path.join(PY_ROOT, file))), `${file} weicht ab`);
-}, { cases: ["tools/deploy.sh", "tools/build-image.sh"], skip: skipPy });
+}, { cases: ["tools/deploy.sh", "tools/build-image.sh", "tools/commit-schutz.sh", ".pre-commit-config.yaml"], skip: skipPy });
 
 pruefung("Gleichlauf mit Python", "Gleiche Prüfbereiche im Prüfbericht", [], () => {
   const own = (file) => fs.readFileSync(path.join(ROOT, "tools", "tests", file), "utf-8");
