@@ -43,7 +43,7 @@ cd awp-hka-gold-js
 ## DevContainer starten
 
 1. Stellen Sie sicher, dass Docker läuft. Wählen Sie im geöffneten Projekt **Ansicht → Befehlspalette → Dev Containers: Reopen in Container**. Verwenden Sie die vorhandene Konfiguration.
-2. Warten Sie auf die Einrichtung: Das Image wird geladen und `npm ci` installiert automatisch die Projektpakete. Danach lädt `make browser` Chromium für die Seitenprüfung (`make check-seiten`) samt Systembibliotheken. Beim ersten Start kann das mehrere Minuten dauern. Ein zusätzliches `npm install` ist nicht erforderlich.
+2. Warten Sie auf die Einrichtung: Das Image wird geladen und `npm ci` installiert automatisch die Projektpakete. Danach lädt `make browser` Chromium für die Seitenprüfung (`make check-seiten`) samt Systembibliotheken. Beim ersten Start kann das mehrere Minuten dauern. Ein zusätzliches `npm install` ist nicht erforderlich. Zum Schluss richtet `tools/commit-schutz.sh` den Commit-Schutz ein (siehe „Sicherheit und Grenzen“).
 3. Sobald die Verbindungsanzeige unten links den DevContainer zeigt, öffnen Sie **Terminal → Neues Terminal**. Dieses Terminal läuft im Container im Projektordner.
 
 Die Befehlsnamen können je nach Anzeigesprache übersetzt sein.
@@ -85,8 +85,11 @@ Warten Sie nach dem Öffnen oder Rebuild auf den Abschluss der Einrichtung, bevo
 | Docker ist nicht erreichbar | Docker Desktop beziehungsweise den Docker-Dienst starten. Auf dem Host mit `docker version` prüfen, ob auch der Server erreichbar ist. |
 | Befehl oder Werkzeug fehlt | Dev-Containers-Erweiterung und geöffneten Projektordner prüfen. Für Projektbefehle ein neues Terminal im vollständig eingerichteten DevContainer öffnen. |
 | Einrichtung scheitert | Über die Befehlspalette **Dev Containers: Show Container Log** öffnen. Netzwerk und Speicherplatz prüfen; bei Proxy-, Zertifikats- oder Rechteproblemen die IT einbeziehen. |
+| Commit bricht mit „Gitleaks (Secrets suchen)…Failed“ ab | Gitleaks hat ein Secret gefunden, die Fundstelle steht in der Ausgabe. Nehmen Sie den Wert aus der Datei und lassen Sie ihn als Umgebungsvariable `APP_SECRET_…` eintragen (Skill `secrets`). |
 | Browser erreicht die App nicht | `make dev` starten und in der VS-Code-Ansicht **Ports** die lokale Adresse für Port 8080 prüfen. |
 
 ## Sicherheit und Grenzen
+
+Jeder Commit im DevContainer läuft durch Gitleaks. Findet Gitleaks ein Token, Passwort oder einen Schlüssel, bricht der Commit ab und nichts kommt ins Repository. Umgehen Sie die Prüfung nicht mit `git commit --no-verify`. Außerhalb des DevContainers fehlt dieser Schutz, die Pipeline sucht trotzdem nach Secrets.
 
 Öffnen Sie nur vertrauenswürdige Projekte: Der Container kann Ihre eingebundenen Projektdateien verändern und ist kein vollständiger Schutz vor schädlichem Code. Verwenden Sie die Test-Anmeldung nur lokal, geben Sie den Port nicht öffentlich frei und speichern Sie keine echten Zugangsdaten in Projektdateien.
