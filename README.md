@@ -4,7 +4,7 @@ Golden Master für Portal-Apps in JavaScript (Express). Der Starter enthält ein
 
 ## Entwickeln im DevContainer
 
-Für die Entwicklung empfehlen wir den vorbereiteten DevContainer. Node.js, npm und Make müssen dafür nicht auf dem eigenen Rechner installiert werden; nur `make docker` und `make deploy` laufen auf dem eigenen Rechner (siehe [Wo die Befehle laufen](#wo-die-befehle-laufen)). Die Einrichtung und Nutzung beschreibt die [DevContainer-Anleitung](.devcontainer/README.md).
+Für die Entwicklung empfehlen wir den vorbereiteten DevContainer. Node.js, npm und Make müssen dafür nicht auf dem eigenen Rechner installiert werden; nur `make docker`, `make deploy` und `make deploy-local` laufen auf dem eigenen Rechner (siehe [Wo die Befehle laufen](#wo-die-befehle-laufen)). Die Einrichtung und Nutzung beschreibt die [DevContainer-Anleitung](.devcontainer/README.md).
 
 ## Projekt konfigurieren
 
