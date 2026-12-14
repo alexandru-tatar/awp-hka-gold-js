@@ -65,6 +65,18 @@ pruefung("Aufbau", "Verweisdateien für KI-Werkzeuge enthalten nur den Verweis a
   assert.ok(lines.length === 1 && lines[0].includes("AGENTS.md") && lines[0].length <= 200, `${file}: mehr als der Verweis auf AGENTS.md`);
 }, { cases: POINTERS });
 
+pruefung("Aufbau", "Pipeline: Prüfnachweis als ein Kommentar im Pull Request, nur nötige Rechte (P4)", [], () => {
+  const text = readText(".github/workflows/pruefung.yml");
+  const code = text.split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");
+  assert.ok(!code.includes("pull_request_target"), "pull_request_target ist nicht erlaubt");
+  const blocks = [...text.matchAll(/^( *)permissions:\n((?:\1 {2}\S.*\n)+)/gm)].map((m) => [
+    m[1].length, m[2].split("\n").map((l) => l.trim()).filter(Boolean).sort(),
+  ]);
+  assert.deepEqual(blocks, [[0, ["contents: read"]], [4, ["contents: read", "pull-requests: write"]]]);
+  assert.match(text, /^ {2}kommentar:\n(?: {4}.*\n)*? {4}needs: check\n/m, "Job kommentar nach check fehlt");
+  assert.ok(text.includes("<!-- pruefnachweis -->") && text.includes("-X PATCH"), "Kommentar wird nicht ersetzt");
+});
+
 pruefung("Aufbau", "Befehle dev, start, test, lint, docker, lock, sdk-update", [], () => {
   const targets = makeTargets();
   for (const wanted of ["dev", "start", "test", "lint", "docker", "lock", "sdk-update"]) assert.ok(targets.has(wanted), wanted);
