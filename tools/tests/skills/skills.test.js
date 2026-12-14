@@ -68,6 +68,23 @@ pruefung("Kopf und Aufbau", "Beschreibungen sind eindeutig", [], () => {
   assert.equal(new Set(descriptions).size, descriptions.length);
 });
 
+// Ein Klon unter Windows kann CRLF enthalten (HKA-149): Kopf und Abschnitte müssen genauso erkannt werden.
+pruefung("Kopf und Aufbau", "Skill mit CRLF-Zeilenenden wird wie mit LF gelesen", [], () => {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "skill-crlf-"));
+  try {
+    const lf = fs.readFileSync(path.join(SKILLS_DIR, "design", "SKILL.md"), "utf-8").replace(/\r\n?/g, "\n");
+    fs.mkdirSync(path.join(dir, "design"));
+    fs.writeFileSync(path.join(dir, "design", "SKILL.md"), lf.replace(/\n/g, "\r\n"));
+    const crlf = loadSkill(dir, "design");
+    const original = SKILLS.design;
+    assert.deepEqual(crlf.meta, original.meta);
+    assert.deepEqual(crlf.sections, original.sections);
+    assert.ok(!crlf.text.includes("\r"), "Text enthält noch \\r");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ── Aufbau ───────────────────────────────────────────────────────────────────
 
 pruefung("Kopf und Aufbau", "Pflichtabschnitte vorhanden", [], perSkill((skill) => {
