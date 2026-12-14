@@ -718,3 +718,477 @@ pruefung("Gleichlauf mit Python", "Gleiche Prüfbereiche im Prüfbericht", [], (
     assert.deepEqual([...ours].sort(), [...theirs].sort(), js);
   }
 }, { skip: skipPy });
+
+// ── Einrichtung prüfen: make doctor (HKA-169) ────────────────────────────────
+// tools/doctor.sh läuft mit eigenem PATH: echte Grundbefehle als Verweise, Platzhalter für docker, code, df und uname.
+// So legt der Test fest, ob docker, make oder code "fehlen", unabhängig vom Rechner, auf dem er läuft.
+
+const DOCTOR_GRUND = ["bash", "dirname", "grep", "awk", "mktemp", "cat", "rm", "sleep", "head", "tr"];
+const DOCTOR_PLATZHALTER = {
+  docker: String.raw`#!/usr/bin/env bash
+case "$1" in
+  info)
+    case "${"${FAKE_DOCKER:-ok}"}" in
+      ok) echo "29.1.3 ${"${FAKE_DOCKER_RAM:-16000000000}"}" ;;
+      aus) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+      haengt) exec sleep 30 ;;
+    esac ;;
+esac
+`,
+  code: String.raw`#!/usr/bin/env bash
+case "${"${FAKE_CODE:-ok}"}" in
+  haengt) exec sleep 30 ;;
+  fehler) echo "Fehler" >&2; exit 1 ;;
+esac
+[ "$1" = --list-extensions ] && printf '%s\n' ${"${FAKE_CODE_EXT-ms-python.python MS-vscode-remote.remote-containers}"}
+`,
+  // Windows-Seite unter WSL: Liste mit Windows-Zeilenenden
+  "cmd.exe": String.raw`#!/usr/bin/env bash
+case "${"${FAKE_WIN:-ok}"}" in
+  haengt) exec sleep 30 ;;
+  fehler) echo "'code' is not recognized as an internal or external command" >&2; exit 1 ;;
+esac
+liste=${"${FAKE_WIN_EXT-ms-python.python ms-vscode-remote.remote-containers}"}
+[ "$*" = "/d /c code --list-extensions" ] && printf '%s\r\n' $liste
+`,
+  df: String.raw`#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/platzhalter 900000000 1 ${"${FAKE_FREI_KB:-50000000}"} 1% /"
+`,
+  uname: String.raw`#!/usr/bin/env bash
+echo "${"${FAKE_UNAME:-Linux}"}"
+`,
+};
+
+/** Pfad eines Befehls im PATH oder null. */
+function finde(befehl) {
+  for (const ordner of (process.env.PATH || "").split(path.delimiter)) {
+    const kandidat = path.join(ordner, befehl);
+    try {
+      fs.accessSync(kandidat, fs.constants.X_OK);
+      return kandidat;
+    } catch {
+      // weitersuchen
+    }
+  }
+  return null;
+}
+
+const doctorSkip = [...DOCTOR_GRUND, "make"].some((befehl) => finde(befehl) === null) ? "Grundbefehle für tools/doctor.sh fehlen" : false;
+
+/** Startet tools/doctor.sh (oder make doctor) mit Platzhaltern. ohne: Befehle, die im PATH fehlen sollen. */
+function doctor({ args = [], ohne = [], ueberMake = false, procVersion = "Linux version 6.8.0 (platzhalter)", env = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gold-js-doctor-"));
+  try {
+    const bin = path.join(dir, "doctor-bin");
+    fs.mkdirSync(bin);
+    for (const name of [...DOCTOR_GRUND, "make"]) {
+      if (!ohne.includes(name)) fs.symlinkSync(finde(name), path.join(bin, name));
+    }
+    for (const [name, text] of Object.entries(DOCTOR_PLATZHALTER)) {
+      if (!ohne.includes(name)) fs.writeFileSync(path.join(bin, name), text, { mode: 0o755 });
+    }
+    const proc = path.join(dir, "proc_version");
+    fs.writeFileSync(proc, procVersion);
+    const umgebung = { PATH: bin, HOME: dir, PORTAL_LANG: "de", DOCTOR_PROC_VERSION: proc, ...env };
+    const [befehl, ...rest] = ueberMake ? [finde("make"), "--no-print-directory", "doctor"] : [finde("bash"), "tools/doctor.sh"];
+    const start = Date.now();
+    const result = cp.spawnSync(befehl, [...rest, ...args], { cwd: ROOT, env: umgebung, encoding: "utf-8", timeout: 60_000 });
+    return { ...result, dauer: Date.now() - start };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Zeilen der Prüfungen als [Stufe, Text]; die Zeilen mit dem nächsten Schritt ("-> …") zählen nicht. */
+const stufen = (ausgabe) => [...ausgabe.matchAll(/^ {2}(\S+) +(.+)$/gm)].map((m) => [m[1], m[2]]);
+const hat = (ausgabe, stufe, text) => stufen(ausgabe).some(([s, t]) => s === stufe && t === text);
+
+pruefung("Einrichtung (make doctor)", "Alles vorhanden: jede Prüfung OK, Exit-Code 0 (HKA-169, AK1)", [], () => {
+  const result = doctor({ ueberMake: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const gefunden = stufen(result.stdout);
+  assert.equal(gefunden.length, 6, result.stdout); // bash, make, Docker, VS Code, Speicher, Arbeitsspeicher
+  assert.ok(gefunden.every(([stufe]) => stufe === "OK"), result.stdout);
+  assert.ok(result.stdout.trimEnd().endsWith("Ergebnis: bereit"), result.stdout);
+}, { skip: doctorSkip });
+
+const OHNE_MAKE = { Linux: "sudo apt install make", Darwin: "xcode-select --install" };
+pruefung("Einrichtung (make doctor)", "Ohne make: bash tools/doctor.sh nennt make und prüft den Rest (HKA-169, AK2)", [], (system) => {
+  const result = doctor({ ohne: ["make"], env: { FAKE_UNAME: system } });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(hat(result.stdout, "FEHLT", "make fehlt"), result.stdout);
+  assert.ok(result.stdout.includes(OHNE_MAKE[system]), result.stdout);
+  assert.ok(hat(result.stdout, "OK", "Docker 29.1.3, Dienst läuft"), result.stdout);
+}, { cases: Object.keys(OHNE_MAKE), skip: doctorSkip });
+
+const DOCKER_FAELLE = { fehlt: "Docker fehlt", aus: "Dienst läuft aber nicht", haengt: "antwortet nicht innerhalb von 1 s" };
+pruefung("Einrichtung (make doctor)", "Docker fehlt, läuft nicht oder hängt: Fehler, Rest läuft weiter (HKA-169, AK3)", [], (fall) => {
+  const result = doctor({ ohne: fall === "fehlt" ? ["docker"] : [], env: { FAKE_DOCKER: fall, DOCTOR_ZEITGRENZE: "1" } });
+  assert.ok(result.dauer < 20_000, `${result.dauer} ms`);
+  assert.equal(result.status, 1, result.stdout);
+  const fehlt = stufen(result.stdout).filter(([stufe]) => stufe === "FEHLT").map(([, text]) => text);
+  assert.ok(fehlt.length === 1 && fehlt[0].includes(DOCKER_FAELLE[fall]), result.stdout);
+  assert.ok(stufen(result.stdout).some(([, text]) => text.startsWith("VS Code")), result.stdout);
+  assert.ok(stufen(result.stdout).some(([, text]) => text.startsWith("Speicher:")), result.stdout);
+  assert.ok(result.stdout.includes("Ergebnis: nicht bereit, 1 Pflichtprüfung(en) fehlen"), result.stdout);
+}, { cases: Object.keys(DOCKER_FAELLE), skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Dev Containers fehlt oder code fehlt: nur Warnung, Exit-Code 0 (HKA-169)", [], (fall) => {
+  const result = fall === "code" ? doctor({ ohne: ["code"] }) : doctor({ env: { FAKE_CODE_EXT: "ms-python.python" } });
+  assert.equal(result.status, 0, result.stdout);
+  const warnungen = stufen(result.stdout).filter(([stufe]) => stufe === "WARNUNG").map(([, text]) => text);
+  assert.ok(warnungen.length === 1 && warnungen[0].includes("Dev Containers"), result.stdout);
+  assert.ok(result.stdout.includes("ms-vscode-remote.remote-containers") || warnungen[0].includes("code"), result.stdout);
+}, { cases: ["erweiterung", "code"], skip: doctorSkip });
+
+const SPEICHER = {
+  "4,6 GB frei": ["4500000", "16000000000", 1, "FEHLT", "OK"],
+  "9,2 GB frei": ["9000000", "16000000000", 0, "WARNUNG", "OK"],
+  "3 GB für Docker": ["50000000", "3000000000", 0, "OK", "WARNUNG"],
+  "Docker Desktop mit 4 GB": ["50000000", "4100000000", 0, "OK", "OK"], // meldet etwas über 4·10^9 Byte
+};
+pruefung("Einrichtung (make doctor)", "Speicher: unter 5 GB Fehler, unter 10 GB Warnung, Docker unter 4 GB Warnung", [], (fall) => {
+  const [freiKb, ram, status, stufePlatz, stufeRam] = SPEICHER[fall];
+  const result = doctor({ env: { FAKE_FREI_KB: freiKb, FAKE_DOCKER_RAM: ram } });
+  assert.equal(result.status, status, result.stdout);
+  const gefunden = Object.fromEntries(stufen(result.stdout).map(([stufe, text]) => [text.split(":")[0], stufe]));
+  assert.equal(gefunden.Speicher, stufePlatz, result.stdout);
+  assert.equal(gefunden["Arbeitsspeicher für Docker"], stufeRam, result.stdout);
+}, { cases: Object.keys(SPEICHER), skip: doctorSkip });
+
+const PFADE = { "/mnt/c/Users/test/app": true, "/home/test/app": false };
+pruefung("Einrichtung (make doctor)", "WSL: Projekt unter /mnt/c gibt nur einen Hinweis (HKA-169, AK4)", [], (pfad) => {
+  const result = doctor({ procVersion: "Linux version 6.6.87-microsoft-standard-WSL2", env: { DOCTOR_PFAD: pfad } });
+  assert.equal(result.status, 0, result.stdout);
+  const hinweise = stufen(result.stdout).filter(([stufe]) => stufe === "HINWEIS").map(([, text]) => text);
+  assert.equal(hinweise.length > 0, PFADE[pfad], result.stdout);
+  if (PFADE[pfad]) assert.ok(hinweise[0].includes(pfad) && result.stdout.includes(".devcontainer/README.md"), result.stdout);
+}, { cases: Object.keys(PFADE), skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Windows ohne WSL (Git Bash): Hinweis auf WSL2, Exit-Code 0", [], () => {
+  const result = doctor({ env: { FAKE_UNAME: "MINGW64_NT-10.0-26100" } });
+  assert.equal(result.status, 0, result.stdout);
+  assert.ok(hat(result.stdout, "HINWEIS", "Windows ohne WSL (Git Bash) wird nicht offiziell unterstützt"), result.stdout);
+}, { skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Meldungen auf Englisch mit PORTAL_LANG=en", [], () => {
+  const result = doctor({ env: { PORTAL_LANG: "en", FAKE_DOCKER: "aus" } });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stdout.startsWith("Checking this computer (make doctor)"), result.stdout);
+  assert.ok(hat(result.stdout, "MISSING", "Docker is installed, but the service is not running"), result.stdout);
+  assert.ok(result.stdout.includes("Result: not ready"), result.stdout);
+}, { skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Falscher Aufruf: Exit-Code 2", [], () => {
+  const result = doctor({ args: ["--gibt-es-nicht"] });
+  assert.equal(result.status, 2);
+  assert.ok(result.stderr.includes("Unbekannte Option: --gibt-es-nicht"), result.stderr);
+}, { skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Läuft mit bash 3.2 (macOS): keine Sprachmittel ab bash 4", [], () => {
+  const text = readText("tools/doctor.sh");
+  const verboten = {
+    "declare -A": /declare\s+-A/, "local -n": /local\s+-n/, "${x,,} / ${x^^}": /\$\{\w+(,,|\^\^)/,
+    mapfile: /\bmapfile\b/, readarray: /\breadarray\b/, "&>>": /&>>/, "|&": /\|&/, coproc: /\bcoproc\b/,
+  };
+  const gefunden = Object.entries(verboten).filter(([, muster]) => muster.test(text)).map(([name]) => name);
+  assert.deepEqual(gefunden, []);
+});
+
+const WSL = "Linux version 6.6.87-microsoft-standard-WSL2";
+const WSL_FAELLE = {
+  ok: ["OK", "VS Code mit Erweiterung Dev Containers"],
+  fehlt: ["WARNUNG", "Erweiterung Dev Containers fehlt in VS Code"],
+  "ohne-cmd": ["HINWEIS", "Erweiterung Dev Containers nicht prüfbar: cmd.exe fehlt, kein Zugriff auf Windows"],
+  haengt: ["HINWEIS", "Erweiterung Dev Containers nicht prüfbar: Windows antwortet nicht innerhalb von 1 s"],
+  fehler: ["HINWEIS", "Erweiterung Dev Containers nicht prüfbar: VS Code unter Windows liefert keine Liste"],
+};
+pruefung("Einrichtung (make doctor)", "WSL: Dev Containers über die Windows-Seite (cmd.exe), sonst nicht prüfbar", [], (fall) => {
+  const env = { DOCTOR_ZEITGRENZE: "1", FAKE_CODE_EXT: "ms-python.python" }; // code in WSL: ohne
+  if (fall === "fehlt") env.FAKE_WIN_EXT = "ms-python.python";
+  if (fall === "haengt" || fall === "fehler") env.FAKE_WIN = fall;
+  const result = doctor({ ohne: fall === "ohne-cmd" ? ["cmd.exe"] : [], procVersion: WSL, env });
+  assert.equal(result.status, 0, result.stdout);
+  const vsCode = stufen(result.stdout).filter(([, text]) => text.includes("Dev Containers"));
+  assert.deepEqual(vsCode, [WSL_FAELLE[fall]], result.stdout);
+}, { cases: Object.keys(WSL_FAELLE), skip: doctorSkip });
+
+const CODE_FAELLE = {
+  haengt: "Erweiterung Dev Containers nicht prüfbar: code antwortet nicht innerhalb von 1 s",
+  fehler: "Erweiterung Dev Containers nicht prüfbar: code meldet einen Fehler",
+};
+pruefung("Einrichtung (make doctor)", "code antwortet nicht rechtzeitig oder meldet Fehler: nicht prüfbar als Hinweis", [], (fall) => {
+  const result = doctor({ env: { FAKE_CODE: fall, DOCTOR_ZEITGRENZE: "1" } });
+  assert.ok(result.dauer < 20_000, `${result.dauer} ms`);
+  assert.equal(result.status, 0, result.stdout);
+  assert.deepEqual(stufen(result.stdout).filter(([stufe]) => stufe !== "OK"), [["HINWEIS", CODE_FAELLE[fall]]], result.stdout);
+}, { cases: Object.keys(CODE_FAELLE), skip: doctorSkip });
+
+pruefung("Gleichlauf mit Python", "tools/doctor.sh gleich (HKA-169)", [], () => {
+  assert.ok(fs.existsSync(path.join(PY_ROOT, "tools/doctor.sh")), "tools/doctor.sh fehlt in awp-hka-gold-python");
+  assert.ok(fs.readFileSync(path.join(ROOT, "tools/doctor.sh")).equals(fs.readFileSync(path.join(PY_ROOT, "tools/doctor.sh"))), "tools/doctor.sh weicht ab");
+}, { skip: skipPy });
+
+// ── Update mit Rückfall: tools/start-app.sh (HKA-170) ────────────────────────
+// tools/start-app.sh läuft gegen einen Platzhalter für docker, der Container als Dateien in $FAKE_ZUSTAND führt
+// (Inhalt: Image; <name>.laeuft: gestartet). Healthy wird ein Container, dessen Image in $FAKE_GESUND steht, sonst hat er
+// den Zustand $FAKE_KRANK. $FAKE_FEHLER nennt Schritte, die scheitern: stop, kopieren, run.
+// Pfade für rm und mv nur mit ${…:?}: Eine leere Variable bricht ab, statt einen falschen Pfad zu löschen.
+// Mit CHECK_DOCKER=1 kommt ein Lauf mit echtem Docker dazu (Rückfall mit Daten).
+
+// Einfache Strings statt Template: ${…} gehört hier zu bash, nicht zu JavaScript.
+const START_PLATZHALTER = [
+  '#!/usr/bin/env bash',
+  'echo "docker $*" >> "${FAKE_LOG:?}"',
+  'z=${FAKE_ZUSTAND:?}',
+  'scheitert() { case " ${FAKE_FEHLER:-} " in *" $1 "*) return 0 ;; esac; return 1; }',
+  'for letztes; do :; done',
+  'case "$1" in',
+  '  container) [ -f "${z:?}/${letztes:?}" ] ;;',
+  '  inspect)',
+  '    [ -f "${z:?}/${letztes:?}" ] || exit 1',
+  '    case "$3" in',
+  '      *Config.Image*) cat "${z:?}/${letztes:?}" ;;',
+  '      *)',
+  '        if [ ! -f "${z:?}/${letztes:?}.laeuft" ]; then echo "exited "',
+  '        else',
+  '          case " ${FAKE_GESUND:-} " in',
+  '            *" $(cat "${z:?}/${letztes:?}") "*) echo "running healthy" ;;',
+  '            *) echo "running ${FAKE_KRANK:-unhealthy}" ;;',
+  '          esac',
+  '        fi ;;',
+  '    esac ;;',
+  '  stop) scheitert stop && exit 1; rm -f "${z:?}/${2:?}.laeuft" ;;',
+  '  rename)',
+  '    mv "${z:?}/${2:?}" "${z:?}/${3:?}"',
+  '    if [ -f "${z:?}/${2:?}.laeuft" ]; then mv "${z:?}/${2:?}.laeuft" "${z:?}/${3:?}.laeuft"; fi ;;',
+  '  start) touch "${z:?}/${2:?}.laeuft" ;;',
+  '  rm) rm -f "${z:?}/${letztes:?}" "${z:?}/${letztes:?}.laeuft" ;;',
+  '  volume) ;;',
+  '  logs) echo "Logzeile der App" ;;',
+  '  run)',
+  '    if [ "$2" = --rm ]; then scheitert kopieren && exit 1; exit 0; fi',
+  '    scheitert run && exit 1',
+  '    echo "${letztes:?}" > "${z:?}/${4:?}"; touch "${z:?}/${4:?}.laeuft"; echo "container-id" ;;',
+  'esac',
+  '',
+].join("\n");
+
+const START_NAME = "app-selbsttest-app";
+const START_OPTIONEN = ["--network", "hka-portal-apps", "-v", `${START_NAME}-data:/data`];
+const bashSkip = cp.spawnSync("bash", ["--version"]).error ? "bash fehlt" : false;
+
+/** Führt fn mit einer Umgebung für tools/start-app.sh aus (Platzhalter für docker); danach wird der Ordner gelöscht. */
+function mitStartApp(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gold-js-start-"));
+  try {
+    const bin = path.join(dir, "start-bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "docker"), START_PLATZHALTER, { mode: 0o755 });
+    const log = path.join(dir, "start-aufrufe.log");
+    const zustand = path.join(dir, "zustand");
+    fs.writeFileSync(log, "");
+    fs.mkdirSync(zustand);
+    const env = {
+      ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_LOG: log, FAKE_ZUSTAND: zustand,
+      PORTAL_LANG: "de", START_VERSUCHE: "3", START_PAUSE: "0",
+    };
+    return fn({
+      zustand,
+      container: (name, image, { laeuft = true } = {}) => {
+        fs.writeFileSync(path.join(zustand, name), `${image}\n`);
+        if (laeuft) fs.writeFileSync(path.join(zustand, `${name}.laeuft`), "");
+      },
+      image: (name) => (fs.existsSync(path.join(zustand, name)) ? fs.readFileSync(path.join(zustand, name), "utf-8").trim() : null),
+      laeuft: (name) => fs.existsSync(path.join(zustand, `${name}.laeuft`)),
+      start: (image, { args = null, ...extra } = {}) => cp.spawnSync(
+        "bash", ["tools/start-app.sh", ...(args || [START_NAME, ...START_OPTIONEN, image])],
+        { cwd: ROOT, env: { ...env, ...extra }, encoding: "utf-8", timeout: 60_000 },
+      ),
+      aufrufe: () => fs.readFileSync(log, "utf-8").split("\n").filter(Boolean),
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Erwarteter Teil des Aufrufs für den Hilfscontainer, der ein Volume kopiert. */
+const kopieAufruf = (von, nach, image) => `-v ${von}:/von:ro -v ${nach}:/nach --entrypoint sh ${image} -c`;
+
+pruefung("Update mit Rückfall", "Update: alte Version stoppen, Daten kopieren, neue healthy, alte gelöscht (HKA-170, AK1)", [], () => mitStartApp((s) => {
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt app:neu" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, ""); // Meldungen nur auf stderr: deploy.sh verwirft stdout
+  assert.equal(s.image(START_NAME), "app:neu");
+  assert.ok(s.laeuft(START_NAME));
+  assert.equal(s.image(`${START_NAME}-alt`), null);
+  const aufrufe = s.aufrufe();
+  const reihenfolge = [
+    `docker stop ${START_NAME}`,
+    `docker rename ${START_NAME} ${START_NAME}-alt`,
+    `docker volume create ${START_NAME}-data-vorher`,
+    kopieAufruf(`${START_NAME}-data`, `${START_NAME}-data-vorher`, "app:alt"),
+    `docker run -d --name ${START_NAME} --network hka-portal-apps -v ${START_NAME}-data:/data app:neu`,
+    `docker rm ${START_NAME}-alt`,
+  ];
+  const stellen = reihenfolge.map((teil) => aufrufe.findIndex((z) => z.includes(teil)));
+  assert.ok(stellen.every((stelle) => stelle >= 0), aufrufe.join("\n"));
+  assert.deepEqual(stellen, [...stellen].sort((a, b) => a - b), aufrufe.join("\n"));
+  const kopie = aufrufe.find((z) => z.includes("/nach"));
+  assert.ok(kopie.includes("--network none") && kopie.includes("--cap-drop ALL") && kopie.includes("--read-only"), kopie);
+  assert.ok(result.stderr.includes("app:alt -> app:neu"), result.stderr);
+  assert.ok(result.stderr.includes(`${START_NAME}-data-vorher`), result.stderr);
+}), { skip: bashSkip });
+
+const RUECKFALL_FAELLE = { unhealthy: { FAKE_KRANK: "unhealthy" }, zeitgrenze: { FAKE_KRANK: "starting" }, "startet-nicht": { FAKE_FEHLER: "run" } };
+pruefung("Update mit Rückfall", "Neue Version nicht healthy: alte läuft wieder mit den Daten von vorher (HKA-170, AK2, AK3)", [], (fall) => mitStartApp((s) => {
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt", ...RUECKFALL_FAELLE[fall] });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(s.image(START_NAME), "app:alt");
+  assert.ok(s.laeuft(START_NAME));
+  assert.equal(s.image(`${START_NAME}-alt`), null);
+  const aufrufe = s.aufrufe();
+  const stelleZurueck = aufrufe.findIndex((z) => z.includes(kopieAufruf(`${START_NAME}-data-vorher`, `${START_NAME}-data`, "app:alt")));
+  const stelleStart = aufrufe.findIndex((z) => z === `docker start ${START_NAME}`);
+  assert.ok(stelleZurueck >= 0 && stelleZurueck < stelleStart, aufrufe.join("\n")); // erst die Daten zurück, dann die alte Version
+  assert.ok(result.stderr.includes("Rückfall auf app:alt"), result.stderr);
+  assert.ok(result.stderr.includes("alte Version läuft wieder"), result.stderr);
+  if (RUECKFALL_FAELLE[fall].FAKE_KRANK) assert.ok(result.stderr.includes("Logzeile der App"), result.stderr);
+}), { cases: Object.keys(RUECKFALL_FAELLE), skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Erster Start nicht healthy: Fehler mit Logzeilen, ohne Rückfall (HKA-170, AK4)", [], () => mitStartApp((s) => {
+  let result = s.start("app:neu", { FAKE_GESUND: "app:neu" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes("Erster Start"), result.stderr);
+  assert.ok(!s.aufrufe().some((z) => z.startsWith("docker stop") || z.startsWith("docker run --rm")));
+  fs.unlinkSync(path.join(s.zustand, START_NAME));
+  result = s.start("app:neu", { FAKE_GESUND: "" });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("ist nicht healthy (unhealthy)"), result.stderr);
+  assert.ok(result.stderr.includes("Logzeile der App"), result.stderr);
+  assert.ok(!result.stderr.includes("Rückfall auf"), result.stderr);
+}), { skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Alte Version lässt sich nicht sichern: sie läuft weiter, nichts Neues startet", [], (schritt) => mitStartApp((s) => {
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt app:neu", FAKE_FEHLER: schritt });
+  assert.equal(result.status, 1);
+  assert.equal(s.image(START_NAME), "app:alt");
+  assert.ok(s.laeuft(START_NAME));
+  assert.ok(!s.aufrufe().some((z) => z.startsWith("docker run -d")));
+}), { cases: ["stop", "kopieren"], skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Rest eines abgebrochenen Updates wird aufgeräumt", [], (fall) => mitStartApp((s) => {
+  s.container(`${START_NAME}-alt`, "app:alt", { laeuft: false });
+  if (fall === "alt-und-name") s.container(START_NAME, "app:mitte");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt app:mitte app:neu" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(s.image(START_NAME), "app:neu");
+  assert.equal(s.image(`${START_NAME}-alt`), null);
+  assert.ok(result.stderr.includes(fall === "alt-und-name" ? "app:mitte -> app:neu" : "app:alt -> app:neu"), result.stderr);
+}), { cases: ["nur-alt", "alt-und-name"], skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Falscher Aufruf: Exit-Code 2, nichts geändert; Meldungen auf Englisch", [], () => mitStartApp((s) => {
+  for (const args of [["app-selbsttest-app"], ["meine-app", "app:neu"], ["app-A", "app:neu"]]) {
+    assert.equal(s.start("", { args }).status, 2, args.join(" "));
+  }
+  assert.deepEqual(s.aufrufe(), []);
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt", PORTAL_LANG: "en" });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("Fall back to app:alt"), result.stderr);
+  assert.ok(!result.stderr.includes("Rückfall"), result.stderr);
+}), { skip: bashSkip });
+
+pruefung("Update mit Rückfall", "start-app.sh läuft mit bash 3.2 (macOS): keine Sprachmittel ab bash 4", [], () => {
+  const text = readText("tools/start-app.sh");
+  const verboten = {
+    "declare -A": /declare\s+-A/, "local -n": /local\s+-n/, "${x,,} / ${x^^}": /\$\{\w+(,,|\^\^)/,
+    mapfile: /\bmapfile\b/, readarray: /\breadarray\b/, "&>>": /&>>/, "|&": /\|&/, coproc: /\bcoproc\b/,
+  };
+  const gefunden = Object.entries(verboten).filter(([, muster]) => muster.test(text)).map(([name]) => name);
+  assert.deepEqual(gefunden, []);
+});
+
+pruefung("Update mit Rückfall", "make deploy schickt start-app.sh mit und startet die App damit (HKA-170)", [], () => mitPlatzhaltern((p) => {
+  const result = p.run("make", ["-s", "deploy", "VM=vm.example.invalid"], {
+    cwd: deployKopie(p.dir), OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00", PORTAL_LANG: "de",
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const ziel = `~/deploy/${START_NAME}/start-app.sh`;
+  assert.ok(p.aufrufe("scp").some((z) => z.startsWith("scp tools/start-app.sh ") && z.endsWith(`:${ziel}`)), p.log());
+  const remote = p.remote();
+  assert.ok(remote.includes(`sudo env PORTAL_LANG=de bash ${ziel} ${START_NAME} --network hka-portal-apps `), remote);
+  assert.ok(!remote.includes(`docker rm -f ${START_NAME}`), remote); // die alte Version entfernt nur start-app.sh, nach dem Update
+}), { skip: bashUndMake });
+
+pruefung("Update mit Rückfall", "make deploy mit compose.yml: wie bisher, mit Hinweis ohne Rückfall (HKA-170, AK5)", [], () => mitPlatzhaltern((p) => {
+  const kopie = deployKopie(p.dir);
+  fs.writeFileSync(path.join(kopie, "compose.yml"), "services:\n  app: {}\n");
+  // docker compose config liefert hier eine gültige Konfiguration, alles andere geht an den Platzhalter
+  const huelle = path.join(p.dir, "compose-bin");
+  fs.mkdirSync(huelle);
+  fs.writeFileSync(path.join(huelle, "docker"), [
+    "#!/usr/bin/env bash",
+    `case " $* " in *" compose "*" config "*) echo '{"services": {"app": {}}}'; exit 0 ;; esac`,
+    `exec "${path.join(p.dir, "bin", "docker")}" "$@"`,
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const result = p.run("make", ["-s", "deploy", "VM=vm.example.invalid"], {
+    cwd: kopie, OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00", PORTAL_LANG: "de",
+    PATH: [huelle, path.join(p.dir, "bin"), process.env.PATH].join(path.delimiter),
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(!p.aufrufe("scp").some((z) => z.includes("start-app.sh")), p.log());
+  const remote = p.remote();
+  assert.ok(remote.includes("keinen Rückfall"), remote);
+  assert.ok(!remote.includes("start-app.sh"), remote);
+  assert.ok(remote.includes(`sudo docker rm -f ${START_NAME}`), remote);
+}), { skip: bashUndMake });
+
+const echterRueckfallSkip = dockerSkip
+  || (cp.spawnSync("docker", ["image", "inspect", "alpine:3"]).status !== 0 ? "Image alpine:3 fehlt (docker pull alpine:3)" : false);
+pruefung("Update mit Rückfall", "Echter Docker: Rückfall mit den Daten von vorher (HKA-170, AK2, AK3)", [], () => {
+  const docker = (...args) => cp.spawnSync("docker", args, { encoding: "utf-8", timeout: 120_000 });
+  const name = `app-selbsttest-js${process.pid}`;
+  const images = ["alt", "neu"].map((stand) => `selbsttest-rueckfall-js${process.pid}:${stand}`);
+  const befehle = {
+    // alt schreibt seinen Stand nur beim ersten Start; healthy nur, wenn die Daten den alten Stand haben
+    alt: 'CMD ["sh", "-c", "[ -f /data/stand ] || echo alt > /data/stand; exec sleep 600"]',
+    // neu ändert die Daten (wie eine Migration) und wird nie healthy
+    neu: 'CMD ["sh", "-c", "echo neu > /data/stand; exec sleep 600"]',
+  };
+  const gesund = { alt: 'test "$(cat /data/stand)" = alt', neu: "false" };
+  const start = (stand, image) => cp.spawnSync("bash", [
+    "tools/start-app.sh", name, "--health-cmd", gesund[stand], "--health-interval", "1s", "--health-retries", "1",
+    "-v", `${name}-data:/data`, image,
+  ], { cwd: ROOT, env: { ...process.env, PORTAL_LANG: "de", START_PAUSE: "1" }, encoding: "utf-8", timeout: 180_000 });
+  try {
+    for (const [i, stand] of ["alt", "neu"].entries()) {
+      const cid = docker("create", "alpine:3").stdout.trim();
+      assert.equal(docker("commit", "--change", befehle[stand], cid, images[i]).status, 0);
+      docker("rm", cid);
+    }
+    const erster = start("alt", images[0]);
+    assert.equal(erster.status, 0, erster.stderr);
+    const result = start("neu", images[1]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(`Rückfall auf ${images[0]}`), result.stderr);
+    assert.ok(result.stderr.includes("alte Version läuft wieder"), result.stderr);
+    assert.equal(docker("inspect", "-f", "{{.Config.Image}}", name).stdout.trim(), images[0]);
+    assert.equal(docker("run", "--rm", "-v", `${name}-data:/d`, "alpine:3", "cat", "/d/stand").stdout.trim(), "alt");
+    assert.notEqual(docker("container", "inspect", `${name}-alt`).status, 0);
+  } finally {
+    docker("rm", "-f", name, `${name}-alt`);
+    docker("volume", "rm", `${name}-data`, `${name}-data-vorher`);
+    docker("rmi", ...images);
+  }
+}, { skip: echterRueckfallSkip });
+
+pruefung("Gleichlauf mit Python", "tools/start-app.sh gleich (HKA-170)", [], () => {
+  assert.ok(fs.existsSync(path.join(PY_ROOT, "tools/start-app.sh")), "tools/start-app.sh fehlt in awp-hka-gold-python");
+  assert.ok(fs.readFileSync(path.join(ROOT, "tools/start-app.sh")).equals(fs.readFileSync(path.join(PY_ROOT, "tools/start-app.sh"))), "tools/start-app.sh weicht ab");
+}, { skip: skipPy });
