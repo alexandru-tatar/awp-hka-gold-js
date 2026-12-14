@@ -1,6 +1,6 @@
 "use strict";
 
-// Prüfnachweis aus `make check`: Block im Format von Vorlage B 0.3 (HKA-91).
+// Prüfnachweis aus `make check`: Block im Format von Vorlage B 0.4 (HKA-91).
 // Gleiche erwartete Zeilen wie in tests/test_pruefnachweis.py im Python-Golden-Master.
 
 const { render, vorlageB } = require("../tools/tests/pruefnachweis");
@@ -9,7 +9,7 @@ const PR = "https://github.com/beispiel/app/pull/7";
 
 const erwartet = (pullRequestZeile) => [
   "Prüfnachweis",
-  "Ergebnis: abgenommen / zurück an Umsetzung",
+  "Ergebnis: abgenommen / zurück an Umsetzung / nicht prüfbar",
   "Geprüft von, am:",
   pullRequestZeile,
   "AK1: ok / nicht ok / nur gelesen – geprüft mit: <Test, Befehl oder Link>",
@@ -29,22 +29,22 @@ const kontext = ({ pullRequest = null, commit = "abc1234", sauber = true } = {})
 });
 
 test("ohne Pull Request bleibt das Feld leer, der Commit steht da", () => {
-  expect(vorlageB(kontext())).toEqual(erwartet("Pull Request: (Commit abc1234)"));
+  expect(vorlageB(kontext())).toEqual(erwartet("Stand: (Commit abc1234)"));
 });
 
 test("ohne Commit steht unbekannt", () => {
-  expect(vorlageB(kontext({ commit: null }))[3]).toBe("Pull Request: (Commit unbekannt)");
+  expect(vorlageB(kontext({ commit: null }))[3]).toBe("Stand: (Commit unbekannt)");
 });
 
 test("die Pipeline trägt Pull Request und Commit ein", () => {
-  expect(vorlageB(kontext({ pullRequest: PR }))).toEqual(erwartet(`Pull Request: ${PR} (Commit abc1234)`));
+  expect(vorlageB(kontext({ pullRequest: PR }))).toEqual(erwartet(`Stand: ${PR} (Commit abc1234)`));
 });
 
 test("Nachweis ohne [OFFEN]-Platzhalter und mit dem Block", () => {
   const { markdown, konsole } = render(kontext());
   expect(markdown).not.toContain("[OFFEN]");
   expect(konsole.join("\n")).not.toContain("[OFFEN]");
-  expect(markdown).toContain(["```text", ...erwartet("Pull Request: (Commit abc1234)"), "```"].join("\n"));
+  expect(markdown).toContain(["```text", ...erwartet("Stand: (Commit abc1234)"), "```"].join("\n"));
   expect(markdown).toContain("legt der Reviewer als Kommentar im Jira-Ticket an");
 });
 

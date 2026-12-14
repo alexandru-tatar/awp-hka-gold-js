@@ -171,16 +171,16 @@ function bewerte(beleg, ctx) {
 }
 
 /**
- * Block „Vorlage B: Prüfnachweis“ (Version 0.3): genau die Zeilen aus Confluence.
- * Der Lauf trägt nur Pull Request (aus der Pipeline, lokal leer) und Commit ein.
+ * Block „Vorlage B: Prüfnachweis“ (Version 0.4): genau die Zeilen aus Confluence.
+ * Der Lauf trägt unter „Stand“ nur Pull Request (aus der Pipeline, lokal leer) und Commit ein.
  */
 function vorlageB(ctx) {
   const stand = `(Commit ${ctx.git.commit ?? "unbekannt"})`;
   return [
     "Prüfnachweis",
-    "Ergebnis: abgenommen / zurück an Umsetzung",
+    "Ergebnis: abgenommen / zurück an Umsetzung / nicht prüfbar",
     "Geprüft von, am:",
-    ctx.ci.pullRequest ? `Pull Request: ${ctx.ci.pullRequest} ${stand}` : `Pull Request: ${stand}`,
+    ctx.ci.pullRequest ? `Stand: ${ctx.ci.pullRequest} ${stand}` : `Stand: ${stand}`,
     "AK1: ok / nicht ok / nur gelesen – geprüft mit: <Test, Befehl oder Link>",
     "AK2: ok / nicht ok / nur gelesen – geprüft mit: <Test, Befehl oder Link>",
     "Befunde: <[Muss] oder [Sollte] mit Datei oder Stelle, sonst „keine“>",
