@@ -10,7 +10,8 @@
  * daneben nutzt `make check` für den gemeinsamen Prüfnachweis.
  *
  * Jeder Test trägt einen Namen der Form "Bereich | Titel | Regel, Regel | Fall" (siehe `pruefung` in common.js).
- * Aufruf: make check-skills, make check-starter (JUnit-XML für die Pipeline erzeugt der eingebaute Reporter).
+ * Aufruf: make check-skills, make check-starter, make check-seiten (Seitenprüfung im Browser, HKA-81).
+ * JUnit-XML für die Pipeline erzeugt der eingebaute Reporter.
  */
 
 const fs = require("node:fs");
@@ -19,8 +20,18 @@ const { ROOT, SKILL_NAMES, SKILLS_DIR, loadSkill } = require("./common");
 const nachweis = require("./pruefnachweis");
 
 const WIDTH = 100;
-const MARK = { passed: "✔", failed: "✘", skipped: "○" };
-const COLOR = { passed: "\x1b[32m", failed: "\x1b[31m", skipped: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
+const MARK = { passed: "✔", failed: "✘", skipped: "○", warned: "!" };
+const COLOR = { passed: "\x1b[32m", failed: "\x1b[31m", skipped: "\x1b[33m", warned: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
+// Ein bestandener Test meldet eine Warnung mit t.diagnostic(`${WARNUNG}…`) (soll-Regeln der Seitenprüfung)
+const WARNUNG = "Warnung: ";
+// Eine Ausnahme aus tests/seiten.json meldet ein Test mit t.diagnostic(`${AUSNAHME}…`): eigener Abschnitt im Bericht
+const AUSNAHME = "Ausnahme: ";
+// Art des Laufs: Titel im Nachweis, „Abdeckung … durch …“, „… geprüft“
+const LAUF = {
+  skills: ["Skills", "die Skills", "In den Skills"],
+  starter: ["Starter", "den Starter", "Im Starter"],
+  seiten: ["Seiten", "die Seitenprüfung", "In der Seitenprüfung"],
+};
 
 function loadRules() {
   const rules = [];
@@ -48,10 +59,13 @@ function firstLine(error) {
 class Bericht {
   constructor() {
     this.checks = new Map();
-    // Der Aufruf nennt die Testdatei: tools/tests/skills/skills.test.js oder tools/tests/starter/starter.test.js
-    this.mode = process.argv.some((a) => a.includes("skills.test.js")) ? "skills" : "starter";
+    // Der Aufruf nennt die Testdateien: tools/tests/skills/…, tools/tests/starter/… oder tools/tests/seiten/…
+    const art = ["skills", "seiten"].find((a) => process.argv.some((arg) => arg.includes(`tools/tests/${a}/`)));
+    this.mode = art ?? "starter";
     this.started = Date.now();
     this.git = nachweis.gitInfo();
+    this.letzter = new Map(); // Testdatei → zuletzt bestandener Test (für dessen Warnungen)
+    this.ausnahmen = [];
   }
 
   add(data, outcome) {
@@ -60,10 +74,11 @@ class Bericht {
     const [bereich, titel, regeln, fall] = parts;
     const key = `${bereich}|${titel}`;
     if (!this.checks.has(key)) {
-      this.checks.set(key, { bereich, titel, regeln: regeln ? regeln.split(", ") : [], outcome: "passed", cases: 0, failedCases: [], messages: [], skipReason: "" });
+      this.checks.set(key, { bereich, titel, regeln: regeln ? regeln.split(", ") : [], outcome: "passed", cases: 0, failedCases: [], messages: [], skipReason: "", warnedCases: [], warnings: [] });
     }
     const check = this.checks.get(key);
     check.cases += 1;
+    this.letzter.set(data.file, outcome === "passed" ? { check, fall } : null);
     if (outcome === "failed") {
       check.outcome = "failed";
       check.failedCases.push(fall);
@@ -74,8 +89,18 @@ class Bericht {
     }
   }
 
+  /** Warnung des zuletzt bestandenen Tests derselben Datei: Der Test bleibt bestanden, der Bericht zeigt „!“. */
+  warn(data) {
+    const letzter = this.letzter.get(data.file);
+    if (!letzter) return;
+    const { check, fall } = letzter;
+    if (check.outcome === "passed" || check.outcome === "skipped") check.outcome = "warned";
+    check.warnedCases.push(fall);
+    check.warnings.push(short(data.message.slice(WARNUNG.length), WIDTH - 12));
+  }
+
   get titel() {
-    return this.mode === "skills" ? "Prüfbericht Skills" : "Prüfbericht Starter";
+    return `Prüfbericht ${LAUF[this.mode][0]}`;
   }
 
   render() {
@@ -103,7 +128,7 @@ class Bericht {
     for (const [area, checks] of byArea) {
       number += 1;
       add("");
-      add(` ${number}. ${area}  (${checks.filter((c) => c.outcome === "passed").length}/${checks.length})`, "bold");
+      add(` ${number}. ${area}  (${checks.filter((c) => c.outcome === "passed" || c.outcome === "warned").length}/${checks.length})`, "bold");
       for (const c of checks) {
         const count = c.cases > 1 ? `${c.cases - c.failedCases.length}/${c.cases}` : "";
         add(`   ${MARK[c.outcome]} ${pad(short(c.titel, 62), 62)} ${padLeft(count, 6)}  ${c.regeln.join(", ")}`, c.outcome);
@@ -112,9 +137,17 @@ class Bericht {
         } else if (c.outcome === "skipped") {
           add(`       → übersprungen: ${short(c.skipReason, WIDTH - 22)}`, "skipped");
         }
+        c.warnedCases.forEach((fall, i) => add(`       ! ${fall ? `[${fall}] ` : ""}Warnung: ${c.warnings[i]}`, "warned"));
       }
     }
 
+    if (this.mode === "seiten") {
+      add("");
+      add(" Ausnahmen aus tests/seiten.json (Begründung Pflicht, im Review prüfen)", "bold");
+      for (const text of this.ausnahmen.length ? this.ausnahmen : ["keine"]) {
+        text.split("\n").forEach((teil, nr) => add(`   ${nr ? "   " : ""}${short(teil, WIDTH - 6)}`));
+      }
+    }
     add("");
     add(single);
     out.push(...this.renderRules());
@@ -122,11 +155,12 @@ class Bericht {
     const all = [...this.checks.values()];
     const failed = all.filter((c) => c.outcome === "failed");
     const skipped = all.filter((c) => c.outcome === "skipped");
+    const warned = all.reduce((sum, c) => sum + c.warnings.length, 0);
     const cases = all.reduce((sum, c) => sum + c.cases, 0);
     const seconds = ((Date.now() - this.started) / 1000).toFixed(2).replace(".", ",");
     add(
       ` Gesamtergebnis: ${failed.length ? "NICHT BESTANDEN" : "BESTANDEN"}  ·  ${all.length} Prüfungen (${cases} Einzelfälle)  ·  ` +
-        `${failed.length} Fehler  ·  ${skipped.length} übersprungen  ·  ${seconds} s`,
+        `${failed.length} Fehler  ·  ${skipped.length} übersprungen  ·  ${warned ? `${warned} Warnungen  ·  ` : ""}${seconds} s`,
       failed.length ? "failed" : "passed",
     );
     add(double, "bold");
@@ -141,10 +175,17 @@ class Bericht {
       out.push([` Einzelregeln in den Skills (${rules.length}, davon ${must} „muss“)`, "bold"]);
       out.push(["   Stand: ✔ Regel, Prüfung und Beispiele des Skills sind stimmig", ""]);
     } else {
-      out.push([` Abdeckung der Einzelregeln durch den Starter (${rules.length}, davon ${must} „muss“)`, "bold"]);
+      const [, durch, im] = LAUF[this.mode];
+      out.push([` Abdeckung der Einzelregeln durch ${durch} (${rules.length}, davon ${must} „muss“)`, "bold"]);
       const covered = rules.filter((r) => this.ruleOutcome(r) !== null).length;
-      out.push([`   Im Starter geprüft: ${covered} von ${rules.length}. Die übrigen prüfen Pipeline oder Prüfskript.`, ""]);
-      out.push(["   Stand: ✔ bestanden · ✘ Fehler · ○ übersprungen · – hier nicht prüfbar", ""]);
+      out.push([`   ${im} geprüft: ${covered} von ${rules.length}. Die übrigen prüfen Pipeline oder Prüfskript.`, ""]);
+      if (this.mode === "seiten") {
+        const pruefungen = JSON.parse(fs.readFileSync(path.join(ROOT, "tools", "seiten", "pruefungen.json"), "utf-8"));
+        const aus = pruefungen.filter((p) => !p.aktiv).map((p) => p.regeln.join(", ") || "weitere axe-Regeln");
+        out.push([`   Noch nicht aktiv (erste Version, pruefungen.json): ${aus.join(", ")}`, ""]);
+      }
+      const warnung = this.mode === "seiten" ? " · ! Warnung" : "";
+      out.push([`   Stand: ✔ bestanden · ✘ Fehler${warnung} · ○ übersprungen · – hier nicht prüfbar`, ""]);
     }
     let current = null;
     for (const rule of rules) {
@@ -169,6 +210,7 @@ class Bericht {
     const related = all.filter((c) => c.regeln.includes(rule.id));
     if (!related.length) return null;
     if (related.some((c) => c.outcome === "failed" && this.blames(c, rule.id))) return "failed";
+    if (related.some((c) => c.warnings.length)) return "warned";
     if (related.every((c) => c.outcome === "skipped")) return "skipped";
     return "passed";
   }
@@ -191,6 +233,8 @@ class Bericht {
       einzelfaelle: all.reduce((sum, c) => sum + c.cases, 0),
       fehler,
       uebersprungen: all.filter((c) => c.outcome === "skipped").length,
+      warnungen: all.reduce((sum, c) => sum + c.warnings.length, 0),
+      ausnahmen: this.ausnahmen,
       regeln: Object.fromEntries(loadRules().map((r) => [r.id, this.ruleOutcome(r)])),
       bericht: lines.map(([text]) => text),
     };
@@ -202,7 +246,7 @@ class Bericht {
     const bericht = this.summary(lines);
     const datei = nachweis.dateiFuer(slug, zeit);
     const { markdown } = nachweis.render({
-      titel: this.mode === "skills" ? "Skills" : "Starter",
+      titel: LAUF[this.mode][0],
       befehle: [`make check-${this.mode}`],
       berichte: [bericht],
       nebenlaeufe: {},
@@ -220,6 +264,8 @@ module.exports = async function* report(source) {
   for await (const event of source) {
     if (event.type === "test:pass") bericht.add(event.data, event.data.skip !== undefined ? "skipped" : "passed");
     else if (event.type === "test:fail") bericht.add(event.data, "failed");
+    else if (event.type === "test:diagnostic" && String(event.data.message).startsWith(WARNUNG)) bericht.warn(event.data);
+    else if (event.type === "test:diagnostic" && String(event.data.message).startsWith(AUSNAHME)) bericht.ausnahmen.push(event.data.message.slice(AUSNAHME.length));
   }
   const lines = bericht.render();
   const color = process.stdout.isTTY;

@@ -31,7 +31,7 @@ const MAKE_PLANNED = new Set(["template-update"]); // Architekturvorschlag 07 §
 
 // Dateien, auf die die Skills verweisen, die es im Starter noch nicht gibt (Phase 2)
 const PATHS_PLANNED = new Set([
-  "AGENTS.md", "AGENTS.local.md", ".devcontainer/",
+  "AGENTS.local.md", ".devcontainer/", // AGENTS.local.md: optional, legt das App-Team an (docs/ki-werkzeuge.md)
   "docs/schnittstellen/noten.md", "docs/schnittstellen/mail.md", "docs/schnittstellen/eakte.md",
   "docs/fehlercodes.md", "tools/a11y-structural.mjs", "build/a11y/",
 ]);
@@ -66,6 +66,23 @@ pruefung("Kopf und Aufbau", "Kopf: name passt zum Ordner, description „Verwend
 pruefung("Kopf und Aufbau", "Beschreibungen sind eindeutig", [], () => {
   const descriptions = Object.values(SKILLS).map((s) => s.meta.description);
   assert.equal(new Set(descriptions).size, descriptions.length);
+});
+
+// Ein Klon unter Windows kann CRLF enthalten (HKA-149): Kopf und Abschnitte müssen genauso erkannt werden.
+pruefung("Kopf und Aufbau", "Skill mit CRLF-Zeilenenden wird wie mit LF gelesen", [], () => {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "skill-crlf-"));
+  try {
+    const lf = fs.readFileSync(path.join(SKILLS_DIR, "design", "SKILL.md"), "utf-8").replace(/\r\n?/g, "\n");
+    fs.mkdirSync(path.join(dir, "design"));
+    fs.writeFileSync(path.join(dir, "design", "SKILL.md"), lf.replace(/\n/g, "\r\n"));
+    const crlf = loadSkill(dir, "design");
+    const original = SKILLS.design;
+    assert.deepEqual(crlf.meta, original.meta);
+    assert.deepEqual(crlf.sections, original.sections);
+    assert.ok(!crlf.text.includes("\r"), "Text enthält noch \\r");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── Aufbau ───────────────────────────────────────────────────────────────────

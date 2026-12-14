@@ -60,3 +60,34 @@ test("alle Texte gibt es auf Deutsch und Englisch", () => {
   expect(Object.keys(TEXTS).sort()).toEqual(["de", "en"]);
   expect(Object.keys(TEXTS.de).sort()).toEqual(Object.keys(TEXTS.en).sort());
 });
+
+// Statusseite <base>/status (HKA-71): gleiche Fälle wie tests/test_app.py im Python-Golden-Master.
+const BUILD = {
+  PORTAL_IMAGE_TAG: "test-20261125-1430",
+  PORTAL_IMAGE_CREATED: "2026-11-25T14:30:00+01:00",
+  PORTAL_IMAGE_REVISION: "a1b2c3d",
+};
+
+describe("Statusseite", () => {
+  afterEach(() => {
+    for (const name of Object.keys(BUILD)) delete process.env[name];
+  });
+
+  test("ohne Build-Daten: unbekannt", async () => {
+    const res = await fetch(`${app.base}/status`, { headers: asStudent() });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(Object.keys(data).sort()).toEqual(["app", "commit", "gebaut", "tag"]);
+    expect([data.tag, data.gebaut, data.commit]).toEqual(["unbekannt", "unbekannt", "unbekannt"]);
+  });
+
+  test("mit Build-Daten", async () => {
+    Object.assign(process.env, BUILD);
+    const data = await (await fetch(`${app.base}/status`, { headers: asStudent() })).json();
+    expect([data.tag, data.gebaut, data.commit]).toEqual(["test-20261125-1430", "2026-11-25T14:30:00+01:00", "a1b2c3d"]);
+  });
+
+  test("verlangt Anmeldung", async () => {
+    expect((await fetch(`${app.base}/status`)).status).toBe(401);
+  });
+});

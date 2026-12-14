@@ -25,7 +25,7 @@ Den Python-Golden-Master (`awp-hka-gold-python/.agents/skills/`) gibt es mit den
 └── secrets/SKILL.md             Passwörter, Schlüssel, Token
 ```
 
-Die KI liest immer zuerst die Hauptregeln der App (`AGENTS.md`, kommt mit Phase 2). Einen Skill lädt sie nur, wenn die `description` im Kopf der Datei zur Aufgabe passt. Deshalb beginnt jede Beschreibung mit „Verwenden, wenn …“ und nennt Wörter, die Menschen wirklich sagen.
+Die KI liest immer zuerst die Hauptregeln der App (`AGENTS.md`; `CLAUDE.md` verweist nur darauf). `AGENTS.md` verlangt, vor der ersten Änderung alle Skills zu lesen, weil nicht jedes Werkzeug `.agents/skills/` von selbst lädt. Werkzeuge, die Skills selbst laden, nehmen nur den Skill, dessen `description` im Kopf der Datei zur Aufgabe passt. Deshalb beginnt jede Beschreibung mit „Verwenden, wenn …“ und nennt Wörter, die Menschen wirklich sagen.
 
 ## Zuordnung der Skills zu den Regeln
 
@@ -82,4 +82,4 @@ Form und Zusammenhang der Skills prüft `make check-skills` ohne KI: Kopf, Regel
 7. **Nicht abgedeckte Vorgaben:** Drei Vorgaben stehen nicht unter den 41 Einzelregeln (Regelpapier, Abschnitt „Offene Punkte“): Entscheidungen in der README festhalten, `Dockerfile` und `docker-compose.yml` nicht ohne Absprache ändern, `.editorconfig` und Projektstruktur einhalten. Sie sind bewusst nicht in den Skills, bis das Team entschieden hat.
 8. **Hauptregeln der App (`AGENTS.md`):** Die Datei, die diese Skills nennt und lädt, gehört nicht zu HKA-41.
 9. **Prüfung der Seiten:** Geplant ist, dass `make test` die Seiten nach `build/a11y/` rendert und mit `tools/a11y-structural.mjs` (axe-core) prüft. Das gibt es noch nicht; bisher prüft `tests/app.test.js` nur einzelne Merkmale (`lang="de"`, Sprunglink, eine `<h1>`).
-10. **Kopien für einzelne KI-Werkzeuge:** Diese Dateien sind die Quelle. Kopien im Format der jeweiligen Werkzeuge erzeugt später die Plattform (Architekturvorschlag, KI-Schicht, §7).
+10. **Verweisdateien für einzelne KI-Werkzeuge:** `CLAUDE.md` gibt es (HKA-83); sie verweist nur auf `AGENTS.md`. Weitere Verweisdateien ergänzt das Team von Hand, die Anleitung steht in `docs/ki-werkzeuge.md`. Offen: Welche KI-Assistenten die HKA freigibt (Datenschutz), und ob die Plattform die Verweisdateien später erzeugt (Architekturvorschlag, KI-Schicht, §7).

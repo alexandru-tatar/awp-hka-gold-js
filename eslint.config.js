@@ -15,7 +15,8 @@ const verboteneModule = [
 ];
 
 module.exports = [
-  { ignores: ["node_modules/", "coverage/", "build/", "platform_sdk/"] },
+  // axe.min.js ist axe-core unverändert (tools/seiten/README.md)
+  { ignores: ["node_modules/", "coverage/", "build/", "platform_sdk/", "tools/seiten/axe.min.js"] },
   js.configs.recommended,
   {
     files: ["**/*.js"],
@@ -44,5 +45,10 @@ module.exports = [
       "no-restricted-properties": "off",
       "no-restricted-syntax": "off",
     },
+  },
+  {
+    // Seitenprüfung (HKA-81): läuft im Browser, in der geprüften Seite
+    files: ["tools/seiten/**/*.js"],
+    languageOptions: { sourceType: "script", globals: { ...globals.browser } },
   },
 ];

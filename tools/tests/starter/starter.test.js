@@ -50,9 +50,31 @@ pruefung("Aufbau", "Pflichtdateien vorhanden", [], (file) => {
   assert.ok(fs.statSync(path.join(ROOT, file), { throwIfNoEntry: false })?.isFile(), `${file} fehlt`);
 }, { cases: MANAGED });
 
+// Verweisdateien für einzelne KI-Werkzeuge (docs/ki-werkzeuge.md): enthalten nur den Verweis auf AGENTS.md
+const POINTERS = ["CLAUDE.md"];
+
+pruefung("Aufbau", "AGENTS.md führt zu den Skills und zu make check", [], () => {
+  const text = readText("AGENTS.md");
+  for (const needle of [".agents/skills/README.md", ".agents/skills/*/SKILL.md", "AGENTS.local.md", "DATA_DIR", "make check"]) {
+    assert.ok(text.includes(needle), `AGENTS.md nennt ${needle} nicht`);
+  }
+});
+
+pruefung("Aufbau", "Verweisdateien für KI-Werkzeuge enthalten nur den Verweis auf AGENTS.md", [], (file) => {
+  const lines = readText(file).replace(/<!--[\s\S]*?-->/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  assert.ok(lines.length === 1 && lines[0].includes("AGENTS.md") && lines[0].length <= 200, `${file}: mehr als der Verweis auf AGENTS.md`);
+}, { cases: POINTERS });
+
 pruefung("Aufbau", "Befehle dev, start, test, lint, docker, lock, sdk-update", [], () => {
   const targets = makeTargets();
   for (const wanted of ["dev", "start", "test", "lint", "docker", "lock", "sdk-update"]) assert.ok(targets.has(wanted), wanted);
+});
+
+pruefung("Aufbau", "Seitenprüfung: make browser, make check-seiten, Teil von make check", [], () => {
+  const targets = makeTargets();
+  for (const wanted of ["browser", "check-seiten"]) assert.ok(targets.has(wanted), wanted);
+  const check = /^check:.*?(?=^\S)/ms.exec(readText("Makefile"));
+  assert.ok(check?.[0].includes("check-seiten"), "make check ruft check-seiten nicht auf");
 });
 
 pruefung("Aufbau", "Keine .env-Datei im Repository", ["R-SEC-1"], () => {
@@ -89,7 +111,7 @@ pruefung("Abhängigkeiten und Lint", "Keine verbotenen Abhängigkeiten", ["R-SCH
 
 pruefung("Abhängigkeiten und Lint", "Testwerkzeuge nur in devDependencies", [], () => {
   const names = Object.keys(readJson("package.json").dependencies ?? {});
-  assert.deepEqual(names.filter((n) => ["jest", "eslint", "@eslint/js", "globals"].includes(n)), []);
+  assert.deepEqual(names.filter((n) => ["jest", "eslint", "@eslint/js", "globals", "playwright", "playwright-core"].includes(n)), []);
 });
 
 pruefung("Abhängigkeiten und Lint", "ESLint-Verbote vollständig, keine Ausnahmen für src/", ["R-SCHN-1", "R-PORT-1", "R-PORT-6"], () => {
@@ -140,6 +162,54 @@ pruefung("Container", "Container enthält nur node_modules, SDK, src, Manifest",
   const copies = [...DOCKERFILE.matchAll(/^COPY (?:--from=\S+ )?(\S+)/gm)].map((m) => m[1]);
   assert.deepEqual([...new Set(copies)].sort(), ["/app/node_modules", "manifest.json", "platform_sdk", "src"]);
 });
+
+// Zeitzone (HKA-66): ENV TZ in der letzten Stufe gilt für jeden Start des Images. Ohne Zeitzonendaten (tzdata) fiele
+// der Container trotz TZ still auf UTC zurück, darum prüft das Dockerfile beim Bauen, ob sie da sind.
+const ZEITZONE = "Europe/Berlin";
+const ZEITZONE_DATEN = `RUN test -f /usr/share/zoneinfo/${ZEITZONE}`;
+
+/** Was an der Zeitzone im Dockerfile fehlt, als Meldungen (leer = in Ordnung). */
+function zeitzoneFehler(dockerfile) {
+  const text = dockerfile.replace(/\\\n/g, " "); // Fortsetzungszeilen zusammenfügen
+  const letzteStufe = text.slice([...text.matchAll(/^FROM\s/gm)].at(-1).index);
+  let tz = null;
+  for (const [, anweisung] of letzteStufe.matchAll(/^ENV\s+(.*)$/gm)) {
+    for (const [, name, wert] of anweisung.matchAll(/(\w+)=("[^"]*"|'[^']*'|\S+)/g)) {
+      if (name === "TZ") tz = wert.replace(/^["']+|["']+$/g, "");
+    }
+  }
+  const fehler = [];
+  if (tz === null) fehler.push(`Dockerfile: ENV TZ=${ZEITZONE} fehlt in der letzten Stufe. Der Container liefe in UTC.`);
+  else if (tz !== ZEITZONE) fehler.push(`Dockerfile: TZ=${tz} statt TZ=${ZEITZONE} in der letzten Stufe.`);
+  if (!new RegExp(`^${ZEITZONE_DATEN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\s`, "m").test(letzteStufe)) {
+    fehler.push(`Dockerfile: Prüfung der Zeitzonendaten (${ZEITZONE_DATEN}) fehlt in der letzten Stufe.`);
+  }
+  return fehler;
+}
+
+pruefung("Container", "Zeitzone Europe/Berlin: ENV TZ und Zeitzonendaten im Image (HKA-66, AK1)", [], () => {
+  const fehler = zeitzoneFehler(DOCKERFILE);
+  assert.deepEqual(fehler, [], fehler.join("\n"));
+});
+
+const OHNE_ZEITZONE = {
+  "ohne-tz": [(d) => d.replace("ENV TZ=Europe/Berlin\n", ""), "fehlt in der letzten Stufe"],
+  "tz-utc": [(d) => d.replace("ENV TZ=Europe/Berlin\n", "ENV TZ=UTC\n"), "TZ=UTC statt"],
+  "tz-nur-im-builder": [
+    (d) => d.replace("ENV TZ=Europe/Berlin\n", "").replace(" AS builder\n", " AS builder\nENV TZ=Europe/Berlin\n"),
+    "fehlt in der letzten Stufe",
+  ],
+  "tz-spaeter-ueberschrieben": [(d) => `${d}ENV TZ=Etc/UTC\n`, "TZ=Etc/UTC statt"],
+  "ohne-zeitzonendaten": [(d) => d.replace(ZEITZONE_DATEN, "RUN true"), "Prüfung der Zeitzonendaten"],
+};
+
+pruefung("Container", "Negativfall: Start ohne Zeitzone Europe/Berlin wird mit Meldung abgelehnt (HKA-66, AK3)", [], (fall) => {
+  const [aendern, meldung] = OHNE_ZEITZONE[fall];
+  const geaendert = aendern(DOCKERFILE);
+  assert.notEqual(geaendert, DOCKERFILE, "Der Negativfall ändert das Dockerfile nicht");
+  const fehler = zeitzoneFehler(geaendert);
+  assert.ok(fehler.some((f) => f.includes(meldung)), JSON.stringify(fehler));
+}, { cases: Object.keys(OHNE_ZEITZONE) });
 
 pruefung("Container", "Kein Entwicklungsmodus im Betrieb (PF-107)", [], () => {
   // PF-107: PORTAL_DEV nur im Makefile (make dev), nie in Dateien, die in den Betrieb gehen.
@@ -300,8 +370,8 @@ pruefung("Portal-Bibliothek", "platform_sdk/ wie in sdk-releases.json freigegebe
 
 const dockerSkip = process.env.CHECK_DOCKER !== "1" || cp.spawnSync("docker", ["--version"]).error ? "CHECK_DOCKER=1 setzen" : false;
 
-pruefung("Container im Betrieb", "Container: schreibgeschützt, UID 10001, gesund, 401", ["R-PORT-2", "R-PORT-5"], async () => {
-  // ST4: läuft als 10001, schreibgeschützt, ohne Rechte, und wird gesund.
+pruefung("Container im Betrieb", "Container: schreibgeschützt, UID 10001, gesund, 401, date +%Z ist CET oder CEST (HKA-66, AK1)", ["R-PORT-2", "R-PORT-5"], async () => {
+  // ST4: läuft als 10001, schreibgeschützt, ohne Rechte, in Europe/Berlin, und wird gesund.
   const image = "hka/portal-app:selftest";
   const name = `gold-js-selftest-${process.pid}`;
   const docker = (...args) => run("docker", args);
@@ -319,6 +389,8 @@ pruefung("Container im Betrieb", "Container: schreibgeschützt, UID 10001, gesun
     }
     assert.equal(status, "healthy");
     assert.equal(docker("exec", name, "id", "-u").stdout.trim(), "10001");
+    const zone = docker("exec", name, "date", "+%Z").stdout.trim();
+    assert.ok(["CET", "CEST"].includes(zone), `date +%Z im Container: ${zone || "keine Ausgabe"} statt CET oder CEST (HKA-66)`);
     assert.equal((await fetch(`${url}/healthz`)).status, 200);
     assert.equal((await fetch(`${url}/`)).status, 401);
   } finally {
@@ -349,6 +421,7 @@ case "$1" in
   image) grep -qxF "$3" "$FAKE_TAGS"; exit $? ;;
   tag) echo "$3" >> "$FAKE_TAGS" ;;
   save) echo "TAR" ;;
+  compose) case " $* " in *" config "*) echo '{"services": {"app": {}}}' ;; esac ;;
 esac
 `,
   // Das Skript, das deploy.sh mit "ssh -t … bash -c <skript>" auf der VM ausführt, landet in $FAKE_REMOTE.
@@ -498,6 +571,35 @@ pruefung("Image und Deploy", "make deploy überträgt genau das gebaute Tag, nie
   assert.ok(!(p.log() + remote).includes("latest"), "latest kommt vor");
 }), { skip: bashUndMake });
 
+pruefung("Image und Deploy", "make deploy setzt den Stand für die Statusseite (HKA-71)", [], () => mitPlatzhaltern((p) => {
+  const result = p.run("make", ["-s", "deploy", "VM=vm.example.invalid"], {
+    cwd: deployKopie(p.dir), OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00",
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const remote = p.remote();
+  // Tag aus der Image-Referenz; Bauzeit und Commit aus den Labels (Platzhalter liefern keine, dann leer)
+  assert.ok(remote.includes("-e PORTAL_IMAGE_TAG=test-20261125-1430 "), "Tag fehlt beim Start");
+  assert.ok(remote.includes("-e PORTAL_IMAGE_CREATED="), "Bauzeit fehlt beim Start");
+  assert.ok(remote.includes("-e PORTAL_IMAGE_REVISION="), "Commit fehlt beim Start");
+}), { skip: bashUndMake });
+
+pruefung("Image und Deploy", "make deploy startet mit TZ=Europe/Berlin, auch mit IMAGE und compose.yml (HKA-66, AK2)", [], (modus) => mitPlatzhaltern((p) => {
+  const kopie = deployKopie(p.dir);
+  const args = ["-s", "deploy", "VM=vm.example.invalid"];
+  if (modus === "fertiges-image") args.push(`IMAGE=ghcr.io/hka/app@${DIGEST}`);
+  if (modus === "compose") fs.writeFileSync(path.join(kopie, "compose.yml"), "services:\n  app:\n    build: .\n");
+  const result = p.run("make", args, { cwd: kopie, OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00" });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  if (modus === "compose") {
+    // compose.deploy.yml kommt nach compose.yml und überschreibt damit eine eigene Angabe für "app"
+    const ergaenzung = fs.readFileSync(path.join(kopie, "build", "deploy", "compose.deploy.yml"), "utf-8");
+    const app = ergaenzung.match(/^ {2}app:\n([\s\S]*?)^(?! {4})/m)[1];
+    assert.ok(app.includes("\n      TZ: Europe/Berlin\n"), "compose.deploy.yml: TZ: Europe/Berlin fehlt für app");
+  } else {
+    assert.ok(p.remote().includes("-e TZ=Europe/Berlin "), "docker run auf der VM ohne -e TZ=Europe/Berlin");
+  }
+}), { cases: ["gebaut", "fertiges-image", "compose"], skip: bashUndMake });
+
 const IMAGES = {
   "latest": ["ghcr.io/hka/app:latest", false],
   "ohne-tag": ["ghcr.io/hka/app", false],
@@ -564,10 +666,13 @@ pruefung("Gleichlauf mit Python", "Gleiche make-Befehle", [], () => {
 pruefung("Gleichlauf mit Python", "Gleiche Pflichtdateien, gleiches Manifest, gleiche SDK-Version", [], () => {
   const common = [
     "Makefile", "Dockerfile", ".dockerignore", ".gitignore", "manifest.json", "README.md", ".agents/skills/README.md",
-    "platform_sdk/VERSION", "platform_sdk/SHA256", "tools/tests/skills", "tools/tests/starter",
+    "AGENTS.md", "CLAUDE.md", "platform_sdk/VERSION", "platform_sdk/SHA256", "tools/tests/skills", "tools/tests/starter",
   ];
   for (const file of common) {
     assert.ok(fs.existsSync(path.join(ROOT, file)) && fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in einem der Repositories`);
+  }
+  for (const file of ["AGENTS.md", ...POINTERS]) { // eine Quelle für die Regeln: in beiden Golden Mastern gleich
+    assert.equal(readText(file), pyText(file), `${file} unterscheidet sich zwischen den Golden Mastern`);
   }
   assert.deepEqual(readJson("manifest.json"), JSON.parse(pyText("manifest.json")));
   assert.equal(readText("platform_sdk/VERSION"), pyText("platform_sdk/VERSION"));
@@ -577,6 +682,14 @@ pruefung("Gleichlauf mit Python", "tools/deploy.sh und tools/build-image.sh glei
   assert.ok(fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in awp-hka-gold-python`);
   assert.ok(fs.readFileSync(path.join(ROOT, file)).equals(fs.readFileSync(path.join(PY_ROOT, file))), `${file} weicht ab`);
 }, { cases: ["tools/deploy.sh", "tools/build-image.sh"], skip: skipPy });
+
+pruefung("Gleichlauf mit Python", "Zeitzone im Dockerfile gleich gesetzt (HKA-66, AK4)", [], () => {
+  const zeilen = (text) => text.split("\n").filter((z) => /\bTZ\b|zoneinfo|Zeitzone/.test(z));
+  const pyDockerfile = pyText("Dockerfile");
+  assert.ok(zeilen(pyDockerfile).length > 0, "Dockerfile in awp-hka-gold-python setzt keine Zeitzone");
+  assert.deepEqual(zeilen(DOCKERFILE), zeilen(pyDockerfile), "Zeilen zur Zeitzone weichen zwischen den Dockerfiles ab");
+  assert.deepEqual(zeitzoneFehler(pyDockerfile), []);
+}, { skip: skipPy });
 
 pruefung("Gleichlauf mit Python", "Gleiche Prüfbereiche im Prüfbericht", [], () => {
   const own = (file) => fs.readFileSync(path.join(ROOT, "tools", "tests", file), "utf-8");
