@@ -917,3 +917,266 @@ pruefung("Gleichlauf mit Python", "tools/doctor.sh gleich (HKA-169)", [], () => 
   assert.ok(fs.existsSync(path.join(PY_ROOT, "tools/doctor.sh")), "tools/doctor.sh fehlt in awp-hka-gold-python");
   assert.ok(fs.readFileSync(path.join(ROOT, "tools/doctor.sh")).equals(fs.readFileSync(path.join(PY_ROOT, "tools/doctor.sh"))), "tools/doctor.sh weicht ab");
 }, { skip: skipPy });
+
+// ── Update mit Rückfall: tools/start-app.sh (HKA-170) ────────────────────────
+// tools/start-app.sh läuft gegen einen Platzhalter für docker, der Container als Dateien in $FAKE_ZUSTAND führt
+// (Inhalt: Image; <name>.laeuft: gestartet). Healthy wird ein Container, dessen Image in $FAKE_GESUND steht, sonst hat er
+// den Zustand $FAKE_KRANK. $FAKE_FEHLER nennt Schritte, die scheitern: stop, kopieren, run.
+// Pfade für rm und mv nur mit ${…:?}: Eine leere Variable bricht ab, statt einen falschen Pfad zu löschen.
+// Mit CHECK_DOCKER=1 kommt ein Lauf mit echtem Docker dazu (Rückfall mit Daten).
+
+// Einfache Strings statt Template: ${…} gehört hier zu bash, nicht zu JavaScript.
+const START_PLATZHALTER = [
+  '#!/usr/bin/env bash',
+  'echo "docker $*" >> "${FAKE_LOG:?}"',
+  'z=${FAKE_ZUSTAND:?}',
+  'scheitert() { case " ${FAKE_FEHLER:-} " in *" $1 "*) return 0 ;; esac; return 1; }',
+  'for letztes; do :; done',
+  'case "$1" in',
+  '  container) [ -f "${z:?}/${letztes:?}" ] ;;',
+  '  inspect)',
+  '    [ -f "${z:?}/${letztes:?}" ] || exit 1',
+  '    case "$3" in',
+  '      *Config.Image*) cat "${z:?}/${letztes:?}" ;;',
+  '      *)',
+  '        if [ ! -f "${z:?}/${letztes:?}.laeuft" ]; then echo "exited "',
+  '        else',
+  '          case " ${FAKE_GESUND:-} " in',
+  '            *" $(cat "${z:?}/${letztes:?}") "*) echo "running healthy" ;;',
+  '            *) echo "running ${FAKE_KRANK:-unhealthy}" ;;',
+  '          esac',
+  '        fi ;;',
+  '    esac ;;',
+  '  stop) scheitert stop && exit 1; rm -f "${z:?}/${2:?}.laeuft" ;;',
+  '  rename)',
+  '    mv "${z:?}/${2:?}" "${z:?}/${3:?}"',
+  '    if [ -f "${z:?}/${2:?}.laeuft" ]; then mv "${z:?}/${2:?}.laeuft" "${z:?}/${3:?}.laeuft"; fi ;;',
+  '  start) touch "${z:?}/${2:?}.laeuft" ;;',
+  '  rm) rm -f "${z:?}/${letztes:?}" "${z:?}/${letztes:?}.laeuft" ;;',
+  '  volume) ;;',
+  '  logs) echo "Logzeile der App" ;;',
+  '  run)',
+  '    if [ "$2" = --rm ]; then scheitert kopieren && exit 1; exit 0; fi',
+  '    scheitert run && exit 1',
+  '    echo "${letztes:?}" > "${z:?}/${4:?}"; touch "${z:?}/${4:?}.laeuft"; echo "container-id" ;;',
+  'esac',
+  '',
+].join("\n");
+
+const START_NAME = "app-selbsttest-app";
+const START_OPTIONEN = ["--network", "hka-portal-apps", "-v", `${START_NAME}-data:/data`];
+const bashSkip = cp.spawnSync("bash", ["--version"]).error ? "bash fehlt" : false;
+
+/** Führt fn mit einer Umgebung für tools/start-app.sh aus (Platzhalter für docker); danach wird der Ordner gelöscht. */
+function mitStartApp(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gold-js-start-"));
+  try {
+    const bin = path.join(dir, "start-bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "docker"), START_PLATZHALTER, { mode: 0o755 });
+    const log = path.join(dir, "start-aufrufe.log");
+    const zustand = path.join(dir, "zustand");
+    fs.writeFileSync(log, "");
+    fs.mkdirSync(zustand);
+    const env = {
+      ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_LOG: log, FAKE_ZUSTAND: zustand,
+      PORTAL_LANG: "de", START_VERSUCHE: "3", START_PAUSE: "0",
+    };
+    return fn({
+      zustand,
+      container: (name, image, { laeuft = true } = {}) => {
+        fs.writeFileSync(path.join(zustand, name), `${image}\n`);
+        if (laeuft) fs.writeFileSync(path.join(zustand, `${name}.laeuft`), "");
+      },
+      image: (name) => (fs.existsSync(path.join(zustand, name)) ? fs.readFileSync(path.join(zustand, name), "utf-8").trim() : null),
+      laeuft: (name) => fs.existsSync(path.join(zustand, `${name}.laeuft`)),
+      start: (image, { args = null, ...extra } = {}) => cp.spawnSync(
+        "bash", ["tools/start-app.sh", ...(args || [START_NAME, ...START_OPTIONEN, image])],
+        { cwd: ROOT, env: { ...env, ...extra }, encoding: "utf-8", timeout: 60_000 },
+      ),
+      aufrufe: () => fs.readFileSync(log, "utf-8").split("\n").filter(Boolean),
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Erwarteter Teil des Aufrufs für den Hilfscontainer, der ein Volume kopiert. */
+const kopieAufruf = (von, nach, image) => `-v ${von}:/von:ro -v ${nach}:/nach --entrypoint sh ${image} -c`;
+
+pruefung("Update mit Rückfall", "Update: alte Version stoppen, Daten kopieren, neue healthy, alte gelöscht (HKA-170, AK1)", [], () => mitStartApp((s) => {
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt app:neu" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, ""); // Meldungen nur auf stderr: deploy.sh verwirft stdout
+  assert.equal(s.image(START_NAME), "app:neu");
+  assert.ok(s.laeuft(START_NAME));
+  assert.equal(s.image(`${START_NAME}-alt`), null);
+  const aufrufe = s.aufrufe();
+  const reihenfolge = [
+    `docker stop ${START_NAME}`,
+    `docker rename ${START_NAME} ${START_NAME}-alt`,
+    `docker volume create ${START_NAME}-data-vorher`,
+    kopieAufruf(`${START_NAME}-data`, `${START_NAME}-data-vorher`, "app:alt"),
+    `docker run -d --name ${START_NAME} --network hka-portal-apps -v ${START_NAME}-data:/data app:neu`,
+    `docker rm ${START_NAME}-alt`,
+  ];
+  const stellen = reihenfolge.map((teil) => aufrufe.findIndex((z) => z.includes(teil)));
+  assert.ok(stellen.every((stelle) => stelle >= 0), aufrufe.join("\n"));
+  assert.deepEqual(stellen, [...stellen].sort((a, b) => a - b), aufrufe.join("\n"));
+  const kopie = aufrufe.find((z) => z.includes("/nach"));
+  assert.ok(kopie.includes("--network none") && kopie.includes("--cap-drop ALL") && kopie.includes("--read-only"), kopie);
+  assert.ok(result.stderr.includes("app:alt -> app:neu"), result.stderr);
+  assert.ok(result.stderr.includes(`${START_NAME}-data-vorher`), result.stderr);
+}), { skip: bashSkip });
+
+const RUECKFALL_FAELLE = { unhealthy: { FAKE_KRANK: "unhealthy" }, zeitgrenze: { FAKE_KRANK: "starting" }, "startet-nicht": { FAKE_FEHLER: "run" } };
+pruefung("Update mit Rückfall", "Neue Version nicht healthy: alte läuft wieder mit den Daten von vorher (HKA-170, AK2, AK3)", [], (fall) => mitStartApp((s) => {
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt", ...RUECKFALL_FAELLE[fall] });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(s.image(START_NAME), "app:alt");
+  assert.ok(s.laeuft(START_NAME));
+  assert.equal(s.image(`${START_NAME}-alt`), null);
+  const aufrufe = s.aufrufe();
+  const stelleZurueck = aufrufe.findIndex((z) => z.includes(kopieAufruf(`${START_NAME}-data-vorher`, `${START_NAME}-data`, "app:alt")));
+  const stelleStart = aufrufe.findIndex((z) => z === `docker start ${START_NAME}`);
+  assert.ok(stelleZurueck >= 0 && stelleZurueck < stelleStart, aufrufe.join("\n")); // erst die Daten zurück, dann die alte Version
+  assert.ok(result.stderr.includes("Rückfall auf app:alt"), result.stderr);
+  assert.ok(result.stderr.includes("alte Version läuft wieder"), result.stderr);
+  if (RUECKFALL_FAELLE[fall].FAKE_KRANK) assert.ok(result.stderr.includes("Logzeile der App"), result.stderr);
+}), { cases: Object.keys(RUECKFALL_FAELLE), skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Erster Start nicht healthy: Fehler mit Logzeilen, ohne Rückfall (HKA-170, AK4)", [], () => mitStartApp((s) => {
+  let result = s.start("app:neu", { FAKE_GESUND: "app:neu" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stderr.includes("Erster Start"), result.stderr);
+  assert.ok(!s.aufrufe().some((z) => z.startsWith("docker stop") || z.startsWith("docker run --rm")));
+  fs.unlinkSync(path.join(s.zustand, START_NAME));
+  result = s.start("app:neu", { FAKE_GESUND: "" });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("ist nicht healthy (unhealthy)"), result.stderr);
+  assert.ok(result.stderr.includes("Logzeile der App"), result.stderr);
+  assert.ok(!result.stderr.includes("Rückfall auf"), result.stderr);
+}), { skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Alte Version lässt sich nicht sichern: sie läuft weiter, nichts Neues startet", [], (schritt) => mitStartApp((s) => {
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt app:neu", FAKE_FEHLER: schritt });
+  assert.equal(result.status, 1);
+  assert.equal(s.image(START_NAME), "app:alt");
+  assert.ok(s.laeuft(START_NAME));
+  assert.ok(!s.aufrufe().some((z) => z.startsWith("docker run -d")));
+}), { cases: ["stop", "kopieren"], skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Rest eines abgebrochenen Updates wird aufgeräumt", [], (fall) => mitStartApp((s) => {
+  s.container(`${START_NAME}-alt`, "app:alt", { laeuft: false });
+  if (fall === "alt-und-name") s.container(START_NAME, "app:mitte");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt app:mitte app:neu" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(s.image(START_NAME), "app:neu");
+  assert.equal(s.image(`${START_NAME}-alt`), null);
+  assert.ok(result.stderr.includes(fall === "alt-und-name" ? "app:mitte -> app:neu" : "app:alt -> app:neu"), result.stderr);
+}), { cases: ["nur-alt", "alt-und-name"], skip: bashSkip });
+
+pruefung("Update mit Rückfall", "Falscher Aufruf: Exit-Code 2, nichts geändert; Meldungen auf Englisch", [], () => mitStartApp((s) => {
+  for (const args of [["app-selbsttest-app"], ["meine-app", "app:neu"], ["app-A", "app:neu"]]) {
+    assert.equal(s.start("", { args }).status, 2, args.join(" "));
+  }
+  assert.deepEqual(s.aufrufe(), []);
+  s.container(START_NAME, "app:alt");
+  const result = s.start("app:neu", { FAKE_GESUND: "app:alt", PORTAL_LANG: "en" });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("Fall back to app:alt"), result.stderr);
+  assert.ok(!result.stderr.includes("Rückfall"), result.stderr);
+}), { skip: bashSkip });
+
+pruefung("Update mit Rückfall", "start-app.sh läuft mit bash 3.2 (macOS): keine Sprachmittel ab bash 4", [], () => {
+  const text = readText("tools/start-app.sh");
+  const verboten = {
+    "declare -A": /declare\s+-A/, "local -n": /local\s+-n/, "${x,,} / ${x^^}": /\$\{\w+(,,|\^\^)/,
+    mapfile: /\bmapfile\b/, readarray: /\breadarray\b/, "&>>": /&>>/, "|&": /\|&/, coproc: /\bcoproc\b/,
+  };
+  const gefunden = Object.entries(verboten).filter(([, muster]) => muster.test(text)).map(([name]) => name);
+  assert.deepEqual(gefunden, []);
+});
+
+pruefung("Update mit Rückfall", "make deploy schickt start-app.sh mit und startet die App damit (HKA-170)", [], () => mitPlatzhaltern((p) => {
+  const result = p.run("make", ["-s", "deploy", "VM=vm.example.invalid"], {
+    cwd: deployKopie(p.dir), OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00", PORTAL_LANG: "de",
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const ziel = `~/deploy/${START_NAME}/start-app.sh`;
+  assert.ok(p.aufrufe("scp").some((z) => z.startsWith("scp tools/start-app.sh ") && z.endsWith(`:${ziel}`)), p.log());
+  const remote = p.remote();
+  assert.ok(remote.includes(`sudo env PORTAL_LANG=de bash ${ziel} ${START_NAME} --network hka-portal-apps `), remote);
+  assert.ok(!remote.includes(`docker rm -f ${START_NAME}`), remote); // die alte Version entfernt nur start-app.sh, nach dem Update
+}), { skip: bashUndMake });
+
+pruefung("Update mit Rückfall", "make deploy mit compose.yml: wie bisher, mit Hinweis ohne Rückfall (HKA-170, AK5)", [], () => mitPlatzhaltern((p) => {
+  const kopie = deployKopie(p.dir);
+  fs.writeFileSync(path.join(kopie, "compose.yml"), "services:\n  app: {}\n");
+  // docker compose config liefert hier eine gültige Konfiguration, alles andere geht an den Platzhalter
+  const huelle = path.join(p.dir, "compose-bin");
+  fs.mkdirSync(huelle);
+  fs.writeFileSync(path.join(huelle, "docker"), [
+    "#!/usr/bin/env bash",
+    `case " $* " in *" compose "*" config "*) echo '{"services": {"app": {}}}'; exit 0 ;; esac`,
+    `exec "${path.join(p.dir, "bin", "docker")}" "$@"`,
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const result = p.run("make", ["-s", "deploy", "VM=vm.example.invalid"], {
+    cwd: kopie, OWNER_REPO: "hka/selbsttest-app", BAUZEIT: "2026-11-25T14:30:00+01:00", PORTAL_LANG: "de",
+    PATH: [huelle, path.join(p.dir, "bin"), process.env.PATH].join(path.delimiter),
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(!p.aufrufe("scp").some((z) => z.includes("start-app.sh")), p.log());
+  const remote = p.remote();
+  assert.ok(remote.includes("keinen Rückfall"), remote);
+  assert.ok(!remote.includes("start-app.sh"), remote);
+  assert.ok(remote.includes(`sudo docker rm -f ${START_NAME}`), remote);
+}), { skip: bashUndMake });
+
+const echterRueckfallSkip = dockerSkip
+  || (cp.spawnSync("docker", ["image", "inspect", "alpine:3"]).status !== 0 ? "Image alpine:3 fehlt (docker pull alpine:3)" : false);
+pruefung("Update mit Rückfall", "Echter Docker: Rückfall mit den Daten von vorher (HKA-170, AK2, AK3)", [], () => {
+  const docker = (...args) => cp.spawnSync("docker", args, { encoding: "utf-8", timeout: 120_000 });
+  const name = `app-selbsttest-js${process.pid}`;
+  const images = ["alt", "neu"].map((stand) => `selbsttest-rueckfall-js${process.pid}:${stand}`);
+  const befehle = {
+    // alt schreibt seinen Stand nur beim ersten Start; healthy nur, wenn die Daten den alten Stand haben
+    alt: 'CMD ["sh", "-c", "[ -f /data/stand ] || echo alt > /data/stand; exec sleep 600"]',
+    // neu ändert die Daten (wie eine Migration) und wird nie healthy
+    neu: 'CMD ["sh", "-c", "echo neu > /data/stand; exec sleep 600"]',
+  };
+  const gesund = { alt: 'test "$(cat /data/stand)" = alt', neu: "false" };
+  const start = (stand, image) => cp.spawnSync("bash", [
+    "tools/start-app.sh", name, "--health-cmd", gesund[stand], "--health-interval", "1s", "--health-retries", "1",
+    "-v", `${name}-data:/data`, image,
+  ], { cwd: ROOT, env: { ...process.env, PORTAL_LANG: "de", START_PAUSE: "1" }, encoding: "utf-8", timeout: 180_000 });
+  try {
+    for (const [i, stand] of ["alt", "neu"].entries()) {
+      const cid = docker("create", "alpine:3").stdout.trim();
+      assert.equal(docker("commit", "--change", befehle[stand], cid, images[i]).status, 0);
+      docker("rm", cid);
+    }
+    const erster = start("alt", images[0]);
+    assert.equal(erster.status, 0, erster.stderr);
+    const result = start("neu", images[1]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(`Rückfall auf ${images[0]}`), result.stderr);
+    assert.ok(result.stderr.includes("alte Version läuft wieder"), result.stderr);
+    assert.equal(docker("inspect", "-f", "{{.Config.Image}}", name).stdout.trim(), images[0]);
+    assert.equal(docker("run", "--rm", "-v", `${name}-data:/d`, "alpine:3", "cat", "/d/stand").stdout.trim(), "alt");
+    assert.notEqual(docker("container", "inspect", `${name}-alt`).status, 0);
+  } finally {
+    docker("rm", "-f", name, `${name}-alt`);
+    docker("volume", "rm", `${name}-data`, `${name}-data-vorher`);
+    docker("rmi", ...images);
+  }
+}, { skip: echterRueckfallSkip });
+
+pruefung("Gleichlauf mit Python", "tools/start-app.sh gleich (HKA-170)", [], () => {
+  assert.ok(fs.existsSync(path.join(PY_ROOT, "tools/start-app.sh")), "tools/start-app.sh fehlt in awp-hka-gold-python");
+  assert.ok(fs.readFileSync(path.join(ROOT, "tools/start-app.sh")).equals(fs.readFileSync(path.join(PY_ROOT, "tools/start-app.sh"))), "tools/start-app.sh weicht ab");
+}, { skip: skipPy });
