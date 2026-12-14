@@ -706,3 +706,214 @@ pruefung("Gleichlauf mit Python", "Gleiche Prüfbereiche im Prüfbericht", [], (
     assert.deepEqual([...ours].sort(), [...theirs].sort(), js);
   }
 }, { skip: skipPy });
+
+// ── Einrichtung prüfen: make doctor (HKA-169) ────────────────────────────────
+// tools/doctor.sh läuft mit eigenem PATH: echte Grundbefehle als Verweise, Platzhalter für docker, code, df und uname.
+// So legt der Test fest, ob docker, make oder code "fehlen", unabhängig vom Rechner, auf dem er läuft.
+
+const DOCTOR_GRUND = ["bash", "dirname", "grep", "awk", "mktemp", "cat", "rm", "sleep", "head", "tr"];
+const DOCTOR_PLATZHALTER = {
+  docker: String.raw`#!/usr/bin/env bash
+case "$1" in
+  info)
+    case "${"${FAKE_DOCKER:-ok}"}" in
+      ok) echo "29.1.3 ${"${FAKE_DOCKER_RAM:-16000000000}"}" ;;
+      aus) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+      haengt) exec sleep 30 ;;
+    esac ;;
+esac
+`,
+  code: String.raw`#!/usr/bin/env bash
+case "${"${FAKE_CODE:-ok}"}" in
+  haengt) exec sleep 30 ;;
+  fehler) echo "Fehler" >&2; exit 1 ;;
+esac
+[ "$1" = --list-extensions ] && printf '%s\n' ${"${FAKE_CODE_EXT-ms-python.python MS-vscode-remote.remote-containers}"}
+`,
+  // Windows-Seite unter WSL: Liste mit Windows-Zeilenenden
+  "cmd.exe": String.raw`#!/usr/bin/env bash
+case "${"${FAKE_WIN:-ok}"}" in
+  haengt) exec sleep 30 ;;
+  fehler) echo "'code' is not recognized as an internal or external command" >&2; exit 1 ;;
+esac
+liste=${"${FAKE_WIN_EXT-ms-python.python ms-vscode-remote.remote-containers}"}
+[ "$*" = "/d /c code --list-extensions" ] && printf '%s\r\n' $liste
+`,
+  df: String.raw`#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/platzhalter 900000000 1 ${"${FAKE_FREI_KB:-50000000}"} 1% /"
+`,
+  uname: String.raw`#!/usr/bin/env bash
+echo "${"${FAKE_UNAME:-Linux}"}"
+`,
+};
+
+/** Pfad eines Befehls im PATH oder null. */
+function finde(befehl) {
+  for (const ordner of (process.env.PATH || "").split(path.delimiter)) {
+    const kandidat = path.join(ordner, befehl);
+    try {
+      fs.accessSync(kandidat, fs.constants.X_OK);
+      return kandidat;
+    } catch {
+      // weitersuchen
+    }
+  }
+  return null;
+}
+
+const doctorSkip = [...DOCTOR_GRUND, "make"].some((befehl) => finde(befehl) === null) ? "Grundbefehle für tools/doctor.sh fehlen" : false;
+
+/** Startet tools/doctor.sh (oder make doctor) mit Platzhaltern. ohne: Befehle, die im PATH fehlen sollen. */
+function doctor({ args = [], ohne = [], ueberMake = false, procVersion = "Linux version 6.8.0 (platzhalter)", env = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gold-js-doctor-"));
+  try {
+    const bin = path.join(dir, "doctor-bin");
+    fs.mkdirSync(bin);
+    for (const name of [...DOCTOR_GRUND, "make"]) {
+      if (!ohne.includes(name)) fs.symlinkSync(finde(name), path.join(bin, name));
+    }
+    for (const [name, text] of Object.entries(DOCTOR_PLATZHALTER)) {
+      if (!ohne.includes(name)) fs.writeFileSync(path.join(bin, name), text, { mode: 0o755 });
+    }
+    const proc = path.join(dir, "proc_version");
+    fs.writeFileSync(proc, procVersion);
+    const umgebung = { PATH: bin, HOME: dir, PORTAL_LANG: "de", DOCTOR_PROC_VERSION: proc, ...env };
+    const [befehl, ...rest] = ueberMake ? [finde("make"), "--no-print-directory", "doctor"] : [finde("bash"), "tools/doctor.sh"];
+    const start = Date.now();
+    const result = cp.spawnSync(befehl, [...rest, ...args], { cwd: ROOT, env: umgebung, encoding: "utf-8", timeout: 60_000 });
+    return { ...result, dauer: Date.now() - start };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Zeilen der Prüfungen als [Stufe, Text]; die Zeilen mit dem nächsten Schritt ("-> …") zählen nicht. */
+const stufen = (ausgabe) => [...ausgabe.matchAll(/^ {2}(\S+) +(.+)$/gm)].map((m) => [m[1], m[2]]);
+const hat = (ausgabe, stufe, text) => stufen(ausgabe).some(([s, t]) => s === stufe && t === text);
+
+pruefung("Einrichtung (make doctor)", "Alles vorhanden: jede Prüfung OK, Exit-Code 0 (HKA-169, AK1)", [], () => {
+  const result = doctor({ ueberMake: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const gefunden = stufen(result.stdout);
+  assert.equal(gefunden.length, 6, result.stdout); // bash, make, Docker, VS Code, Speicher, Arbeitsspeicher
+  assert.ok(gefunden.every(([stufe]) => stufe === "OK"), result.stdout);
+  assert.ok(result.stdout.trimEnd().endsWith("Ergebnis: bereit"), result.stdout);
+}, { skip: doctorSkip });
+
+const OHNE_MAKE = { Linux: "sudo apt install make", Darwin: "xcode-select --install" };
+pruefung("Einrichtung (make doctor)", "Ohne make: bash tools/doctor.sh nennt make und prüft den Rest (HKA-169, AK2)", [], (system) => {
+  const result = doctor({ ohne: ["make"], env: { FAKE_UNAME: system } });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(hat(result.stdout, "FEHLT", "make fehlt"), result.stdout);
+  assert.ok(result.stdout.includes(OHNE_MAKE[system]), result.stdout);
+  assert.ok(hat(result.stdout, "OK", "Docker 29.1.3, Dienst läuft"), result.stdout);
+}, { cases: Object.keys(OHNE_MAKE), skip: doctorSkip });
+
+const DOCKER_FAELLE = { fehlt: "Docker fehlt", aus: "Dienst läuft aber nicht", haengt: "antwortet nicht innerhalb von 1 s" };
+pruefung("Einrichtung (make doctor)", "Docker fehlt, läuft nicht oder hängt: Fehler, Rest läuft weiter (HKA-169, AK3)", [], (fall) => {
+  const result = doctor({ ohne: fall === "fehlt" ? ["docker"] : [], env: { FAKE_DOCKER: fall, DOCTOR_ZEITGRENZE: "1" } });
+  assert.ok(result.dauer < 20_000, `${result.dauer} ms`);
+  assert.equal(result.status, 1, result.stdout);
+  const fehlt = stufen(result.stdout).filter(([stufe]) => stufe === "FEHLT").map(([, text]) => text);
+  assert.ok(fehlt.length === 1 && fehlt[0].includes(DOCKER_FAELLE[fall]), result.stdout);
+  assert.ok(stufen(result.stdout).some(([, text]) => text.startsWith("VS Code")), result.stdout);
+  assert.ok(stufen(result.stdout).some(([, text]) => text.startsWith("Speicher:")), result.stdout);
+  assert.ok(result.stdout.includes("Ergebnis: nicht bereit, 1 Pflichtprüfung(en) fehlen"), result.stdout);
+}, { cases: Object.keys(DOCKER_FAELLE), skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Dev Containers fehlt oder code fehlt: nur Warnung, Exit-Code 0 (HKA-169)", [], (fall) => {
+  const result = fall === "code" ? doctor({ ohne: ["code"] }) : doctor({ env: { FAKE_CODE_EXT: "ms-python.python" } });
+  assert.equal(result.status, 0, result.stdout);
+  const warnungen = stufen(result.stdout).filter(([stufe]) => stufe === "WARNUNG").map(([, text]) => text);
+  assert.ok(warnungen.length === 1 && warnungen[0].includes("Dev Containers"), result.stdout);
+  assert.ok(result.stdout.includes("ms-vscode-remote.remote-containers") || warnungen[0].includes("code"), result.stdout);
+}, { cases: ["erweiterung", "code"], skip: doctorSkip });
+
+const SPEICHER = {
+  "4,6 GB frei": ["4500000", "16000000000", 1, "FEHLT", "OK"],
+  "9,2 GB frei": ["9000000", "16000000000", 0, "WARNUNG", "OK"],
+  "3 GB für Docker": ["50000000", "3000000000", 0, "OK", "WARNUNG"],
+  "Docker Desktop mit 4 GB": ["50000000", "4100000000", 0, "OK", "OK"], // meldet etwas über 4·10^9 Byte
+};
+pruefung("Einrichtung (make doctor)", "Speicher: unter 5 GB Fehler, unter 10 GB Warnung, Docker unter 4 GB Warnung", [], (fall) => {
+  const [freiKb, ram, status, stufePlatz, stufeRam] = SPEICHER[fall];
+  const result = doctor({ env: { FAKE_FREI_KB: freiKb, FAKE_DOCKER_RAM: ram } });
+  assert.equal(result.status, status, result.stdout);
+  const gefunden = Object.fromEntries(stufen(result.stdout).map(([stufe, text]) => [text.split(":")[0], stufe]));
+  assert.equal(gefunden.Speicher, stufePlatz, result.stdout);
+  assert.equal(gefunden["Arbeitsspeicher für Docker"], stufeRam, result.stdout);
+}, { cases: Object.keys(SPEICHER), skip: doctorSkip });
+
+const PFADE = { "/mnt/c/Users/test/app": true, "/home/test/app": false };
+pruefung("Einrichtung (make doctor)", "WSL: Projekt unter /mnt/c gibt nur einen Hinweis (HKA-169, AK4)", [], (pfad) => {
+  const result = doctor({ procVersion: "Linux version 6.6.87-microsoft-standard-WSL2", env: { DOCTOR_PFAD: pfad } });
+  assert.equal(result.status, 0, result.stdout);
+  const hinweise = stufen(result.stdout).filter(([stufe]) => stufe === "HINWEIS").map(([, text]) => text);
+  assert.equal(hinweise.length > 0, PFADE[pfad], result.stdout);
+  if (PFADE[pfad]) assert.ok(hinweise[0].includes(pfad) && result.stdout.includes(".devcontainer/README.md"), result.stdout);
+}, { cases: Object.keys(PFADE), skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Windows ohne WSL (Git Bash): Hinweis auf WSL2, Exit-Code 0", [], () => {
+  const result = doctor({ env: { FAKE_UNAME: "MINGW64_NT-10.0-26100" } });
+  assert.equal(result.status, 0, result.stdout);
+  assert.ok(hat(result.stdout, "HINWEIS", "Windows ohne WSL (Git Bash) wird nicht offiziell unterstützt"), result.stdout);
+}, { skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Meldungen auf Englisch mit PORTAL_LANG=en", [], () => {
+  const result = doctor({ env: { PORTAL_LANG: "en", FAKE_DOCKER: "aus" } });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stdout.startsWith("Checking this computer (make doctor)"), result.stdout);
+  assert.ok(hat(result.stdout, "MISSING", "Docker is installed, but the service is not running"), result.stdout);
+  assert.ok(result.stdout.includes("Result: not ready"), result.stdout);
+}, { skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Falscher Aufruf: Exit-Code 2", [], () => {
+  const result = doctor({ args: ["--gibt-es-nicht"] });
+  assert.equal(result.status, 2);
+  assert.ok(result.stderr.includes("Unbekannte Option: --gibt-es-nicht"), result.stderr);
+}, { skip: doctorSkip });
+
+pruefung("Einrichtung (make doctor)", "Läuft mit bash 3.2 (macOS): keine Sprachmittel ab bash 4", [], () => {
+  const text = readText("tools/doctor.sh");
+  const verboten = {
+    "declare -A": /declare\s+-A/, "local -n": /local\s+-n/, "${x,,} / ${x^^}": /\$\{\w+(,,|\^\^)/,
+    mapfile: /\bmapfile\b/, readarray: /\breadarray\b/, "&>>": /&>>/, "|&": /\|&/, coproc: /\bcoproc\b/,
+  };
+  const gefunden = Object.entries(verboten).filter(([, muster]) => muster.test(text)).map(([name]) => name);
+  assert.deepEqual(gefunden, []);
+});
+
+const WSL = "Linux version 6.6.87-microsoft-standard-WSL2";
+const WSL_FAELLE = {
+  ok: ["OK", "VS Code mit Erweiterung Dev Containers"],
+  fehlt: ["WARNUNG", "Erweiterung Dev Containers fehlt in VS Code"],
+  "ohne-cmd": ["HINWEIS", "Erweiterung Dev Containers nicht prüfbar: cmd.exe fehlt, kein Zugriff auf Windows"],
+  haengt: ["HINWEIS", "Erweiterung Dev Containers nicht prüfbar: Windows antwortet nicht innerhalb von 1 s"],
+  fehler: ["HINWEIS", "Erweiterung Dev Containers nicht prüfbar: VS Code unter Windows liefert keine Liste"],
+};
+pruefung("Einrichtung (make doctor)", "WSL: Dev Containers über die Windows-Seite (cmd.exe), sonst nicht prüfbar", [], (fall) => {
+  const env = { DOCTOR_ZEITGRENZE: "1", FAKE_CODE_EXT: "ms-python.python" }; // code in WSL: ohne
+  if (fall === "fehlt") env.FAKE_WIN_EXT = "ms-python.python";
+  if (fall === "haengt" || fall === "fehler") env.FAKE_WIN = fall;
+  const result = doctor({ ohne: fall === "ohne-cmd" ? ["cmd.exe"] : [], procVersion: WSL, env });
+  assert.equal(result.status, 0, result.stdout);
+  const vsCode = stufen(result.stdout).filter(([, text]) => text.includes("Dev Containers"));
+  assert.deepEqual(vsCode, [WSL_FAELLE[fall]], result.stdout);
+}, { cases: Object.keys(WSL_FAELLE), skip: doctorSkip });
+
+const CODE_FAELLE = {
+  haengt: "Erweiterung Dev Containers nicht prüfbar: code antwortet nicht innerhalb von 1 s",
+  fehler: "Erweiterung Dev Containers nicht prüfbar: code meldet einen Fehler",
+};
+pruefung("Einrichtung (make doctor)", "code antwortet nicht rechtzeitig oder meldet Fehler: nicht prüfbar als Hinweis", [], (fall) => {
+  const result = doctor({ env: { FAKE_CODE: fall, DOCTOR_ZEITGRENZE: "1" } });
+  assert.ok(result.dauer < 20_000, `${result.dauer} ms`);
+  assert.equal(result.status, 0, result.stdout);
+  assert.deepEqual(stufen(result.stdout).filter(([stufe]) => stufe !== "OK"), [["HINWEIS", CODE_FAELLE[fall]]], result.stdout);
+}, { cases: Object.keys(CODE_FAELLE), skip: doctorSkip });
+
+pruefung("Gleichlauf mit Python", "tools/doctor.sh gleich (HKA-169)", [], () => {
+  assert.ok(fs.existsSync(path.join(PY_ROOT, "tools/doctor.sh")), "tools/doctor.sh fehlt in awp-hka-gold-python");
+  assert.ok(fs.readFileSync(path.join(ROOT, "tools/doctor.sh")).equals(fs.readFileSync(path.join(PY_ROOT, "tools/doctor.sh"))), "tools/doctor.sh weicht ab");
+}, { skip: skipPy });
