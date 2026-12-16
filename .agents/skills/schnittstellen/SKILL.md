@@ -65,7 +65,7 @@ Verbotene Wege, die `make lint` meldet: `fetch`, `axios`, `node-fetch`, `got`, `
 
 ## Tests
 
-Im Test rufen Sie kein echtes System auf. Jedes System hat im SDK einen Fake, der sich wie das echte System verhält (gleiche Fehlertypen), zum Beispiel `FakeNoten` und `FakeBwSync`. Testen Sie auch den Fehlerfall: `fake.fail = [status, type]`.
+Im Test rufen Sie kein echtes System auf. Jedes System hat im SDK einen Fake, der sich wie das echte System verhält (gleiche Fehlertypen), zum Beispiel `FakeNoten` und `FakeBwSync`. Testen Sie auch den Teilausfall mit `fake.fail = [status, type]`: Das System ist nicht erreichbar (503) oder antwortet zu langsam (504). Die Seite zeigt dann Ihren Text mit Nummer, der Rest der Seite bleibt sichtbar.
 
 ```js
 const { FakeNoten } = require("../platform_sdk/adapters/noten/testing");
@@ -73,7 +73,13 @@ const transport = require("../platform_sdk/adapters/transport");
 
 const noten = new FakeNoten({ "student-test": [{ module: "Mathe 1", semester: "2026W", grade: "1,3", credits: 5 }] });
 noten.install(portal); // nach dem Test: noten.uninstall()
-noten.fail = [503, transport.BACKEND_UNAVAILABLE];
+test.each([
+  [503, transport.BACKEND_UNAVAILABLE],
+  [504, transport.BACKEND_TIMEOUT],
+])("Teilausfall %i", async (status, type) => {
+  noten.fail = [status, type];
+  // …
+});
 ```
 
 Im Entwicklungsmodus (`make dev`) liefert das Portal feste Testdaten aus `platform_sdk/adapters/noten/fixtures/`; dafür brauchen Sie nichts zu tun.
