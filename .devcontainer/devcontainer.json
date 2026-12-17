@@ -3,6 +3,14 @@
   "remoteUser": "node",
   "postCreateCommand": "npm ci && make browser BROWSER_FLAGS=--with-deps && bash tools/commit-schutz.sh",
   "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": {
+      "label": "App (make dev)",
+      "requireLocalPort": true,
+      "onAutoForward": "openPreview"
+    }
+  },
+  "waitFor": "postCreateCommand",
   "customizations": {
     "vscode": {
       "extensions": ["dbaeumer.vscode-eslint"]
