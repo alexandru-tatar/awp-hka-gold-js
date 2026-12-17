@@ -687,6 +687,20 @@ pruefung("Commit-Schutz", "DevContainer richtet den Commit-Schutz beim Erstellen
   assert.ok(readJson(".devcontainer/devcontainer.json").postCreateCommand.includes("bash tools/commit-schutz.sh"));
 });
 
+pruefung("DevContainer", "make dev startet beim Öffnen auf festem Port 8080 (Live-Vorschau unter „Meine Apps“)", [], () => {
+  const devcontainer = readJson(".devcontainer/devcontainer.json");
+  assert.deepEqual(devcontainer.forwardPorts, [8080]);
+  assert.equal(devcontainer.portsAttributes["8080"].requireLocalPort, true);
+  assert.equal(devcontainer.waitFor, "postCreateCommand"); // Aufgabe erst nach npm ci
+  const text = fs.readFileSync(path.join(ROOT, ".vscode", "tasks.json"), "utf-8");
+  const { tasks } = JSON.parse(text.split("\n").filter((line) => !line.trimStart().startsWith("//")).join("\n"));
+  const task = tasks.find((t) => t.command === "make dev");
+  assert.equal(task.runOptions.runOn, "folderOpen");
+  assert.equal(task.isBackground, true);
+  // Nicht als postAttachCommand: devcontainers/ci würde auf das laufende make dev warten.
+  assert.ok(!`${devcontainer.postAttachCommand ?? ""}${devcontainer.postStartCommand ?? ""}`.includes("make dev"));
+});
+
 const commitWerkzeuge = ["gitleaks", "pre-commit"].some((cmd) => cp.spawnSync(cmd, ["--version"]).error)
   ? "Gitleaks oder pre-commit fehlt (tools/commit-schutz.sh einrichten, im DevContainer automatisch)"
   : false;
@@ -750,7 +764,7 @@ pruefung("Gleichlauf mit Python", "Gleiche Pflichtdateien, gleiches Manifest, gl
 pruefung("Gleichlauf mit Python", "Werkzeuge und Commit-Schutz gleich (HKA-65, HKA-63)", [], (file) => {
   assert.ok(fs.existsSync(path.join(PY_ROOT, file)), `${file} fehlt in awp-hka-gold-python`);
   assert.ok(fs.readFileSync(path.join(ROOT, file)).equals(fs.readFileSync(path.join(PY_ROOT, file))), `${file} weicht ab`);
-}, { cases: ["tools/deploy.sh", "tools/build-image.sh", "tools/commit-schutz.sh", ".pre-commit-config.yaml"], skip: skipPy });
+}, { cases: ["tools/deploy.sh", "tools/build-image.sh", "tools/commit-schutz.sh", ".pre-commit-config.yaml", ".vscode/tasks.json"], skip: skipPy });
 
 pruefung("Gleichlauf mit Python", "Zeitzone im Dockerfile gleich gesetzt (HKA-66, AK4)", [], () => {
   const zeilen = (text) => text.split("\n").filter((z) => /\bTZ\b|zoneinfo|Zeitzone/.test(z));
